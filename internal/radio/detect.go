@@ -48,9 +48,10 @@ type DetectedPort struct {
 	VID, PID     string // upper-case hex, "" for non-USB ports
 	SerialNumber string
 	Product      string // USB product string, when the OS reports it
-	Bluetooth    bool   // Bluetooth serial port (Linux rfcomm)
+	Bluetooth    bool   // Bluetooth serial port (Linux rfcomm, Windows BTHENUM)
 	BTAddr       string // remote Bluetooth address, when known
 	BTName       string // remote Bluetooth device name, when known
+	BTIncoming   bool   // Windows incoming Bluetooth port (no remote device)
 	Verified     bool   // radio answered a DV Gateway poll on this port
 	Score        int    // higher = more likely the radio's DV data port
 }
@@ -66,6 +67,8 @@ func (p DetectedPort) Label() string {
 		desc = p.Model + " · Bluetooth"
 	case p.Model != "":
 		desc = p.Model
+	case p.Bluetooth && p.BTIncoming:
+		desc = "Bluetooth incoming"
 	case p.Bluetooth && p.BTName != "":
 		desc = p.BTName + " · Bluetooth"
 	case p.Bluetooth && p.BTAddr != "":
@@ -162,8 +165,9 @@ func classify(p *DetectedPort, ifNum int) {
 
 // btDevice is the remote end of a Bluetooth serial port.
 type btDevice struct {
-	Addr string // e.g. "AA:BB:CC:DD:EE:FF"
-	Name string // BlueZ alias/name, e.g. "TH-D75"
+	Addr     string // e.g. "AA:BB:CC:DD:EE:FF"
+	Name     string // BlueZ alias/name or Windows paired-device name, e.g. "TH-D75"
+	Incoming bool   // Windows incoming port: no remote device behind it
 }
 
 // bluetoothModels maps a substring of a Bluetooth device name to the radio.
@@ -176,7 +180,12 @@ var bluetoothModels = []knownRadio{
 
 // classifyBluetooth identifies a radio from its Bluetooth device name.
 // Bluetooth scores just below the same radio on USB, which is more reliable.
+// A Windows incoming port can never reach a radio, so it sorts last.
 func classifyBluetooth(p *DetectedPort) {
+	if p.BTIncoming {
+		p.Score = 0
+		return
+	}
 	name := strings.ToUpper(p.BTName)
 	for _, k := range bluetoothModels {
 		if strings.Contains(name, k.vid) {
@@ -197,7 +206,7 @@ func applyBluetooth(p *DetectedPort) {
 	if !ok {
 		return
 	}
-	p.Bluetooth, p.BTAddr, p.BTName = true, bt.Addr, bt.Name
+	p.Bluetooth, p.BTAddr, p.BTName, p.BTIncoming = true, bt.Addr, bt.Name, bt.Incoming
 	classifyBluetooth(p)
 }
 
@@ -297,31 +306,111 @@ func SortPorts(ports []DetectedPort) {
 	})
 }
 
-// MarkVerified records a successful probe and re-scores the port.
+// MarkVerified records a successful probe and re-scores the port. A port
+// that answered a DV Gateway poll is a DV data port even when its USB
+// details didn't say so (e.g. a Windows driver that hides the VID/PID), so
+// any missing identity is filled in.
 func (p *DetectedPort) MarkVerified() {
 	if p.Verified {
 		return
 	}
 	p.Verified = true
 	p.Score += 100
+	if p.Protocol == "" {
+		p.Protocol = ProtocolDVGateway
+		if p.Model == "" {
+			p.Model = "Icom radio" // DV Gateway Terminal is Icom's protocol
+		}
+	}
+	if p.Role == "" {
+		p.Role = RoleDVData
+	}
 }
 
-// probeMu serialises probes with Open so a detection probe never holds a
-// port the user is trying to connect on.
-var probeMu sync.Mutex
+// ProbeKind says whether a detection scan should send a DV Gateway poll to
+// a port, and how patiently.
+type ProbeKind int
 
-// waitForProbe blocks until any in-flight detection probe has released its port.
-func waitForProbe() {
-	probeMu.Lock()
-	defer probeMu.Unlock()
+const (
+	ProbeNone    ProbeKind = iota // never probe
+	ProbeKnown                    // a recognised Icom DV Gateway radio's port
+	ProbeUnknown                  // an unidentified port that might be one
+)
+
+// nonRadioVendors are USB vendors whose serial ports are never a D-STAR
+// radio. Opening them can have side effects (an Arduino resets when its
+// port opens), so they are not probed. Generic USB-serial bridges (FTDI,
+// Silicon Labs, Prolific, WCH) are deliberately absent: radio cables use them.
+var nonRadioVendors = map[string]bool{
+	"2341": true, // Arduino
+	"2A03": true, // Arduino (arduino.org)
+	"2E8A": true, // Raspberry Pi (Pico)
+	"303A": true, // Espressif (ESP32)
+	"239A": true, // Adafruit
+	"1B4F": true, // SparkFun
+	"1546": true, // u-blox (GPS)
+	"091E": true, // Garmin
+}
+
+// ProbeKind decides whether a detection scan probes p. Unidentified ports
+// are probed so radios behind drivers that hide their USB IDs are still
+// found, except where a probe could cause trouble or can't succeed:
+// Bluetooth ports (opening one starts a connection), recognised radios that
+// don't speak DV Gateway, known non-radio vendors, and non-USB ports outside
+// Windows (macOS lists Bluetooth there; Linux lists real UARTs and consoles).
+func (p DetectedPort) ProbeKind() ProbeKind {
+	switch {
+	case p.Verified:
+		return ProbeNone
+	case p.Protocol == ProtocolDVGateway:
+		if p.IsUSB && p.Role != RoleCIV {
+			return ProbeKnown
+		}
+		return ProbeNone
+	case p.Protocol != "" || p.Model != "": // MMDVM radio, or a labelled non-gateway radio
+		return ProbeNone
+	case p.Bluetooth || strings.Contains(strings.ToLower(p.Product), "bluetooth"):
+		return ProbeNone
+	case !p.IsUSB && runtime.GOOS != "windows":
+		return ProbeNone
+	case nonRadioVendors[p.VID]:
+		return ProbeNone
+	}
+	return ProbeUnknown
+}
+
+// portLocks holds one mutex per port name. A probe holds its port's lock,
+// and Open waits on it, so a probe never holds a port the user is connecting
+// on, while probes of different ports run side by side.
+var portLocks sync.Map // portKey(name) → *sync.Mutex
+
+func portKey(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(name) // COM names are case-insensitive
+	}
+	return name
+}
+
+func portLock(name string) *sync.Mutex {
+	m, _ := portLocks.LoadOrStore(portKey(name), &sync.Mutex{})
+	return m.(*sync.Mutex)
+}
+
+// waitForProbe blocks until any in-flight detection probe of name has
+// released the port.
+func waitForProbe(name string) {
+	l := portLock(name)
+	l.Lock()
+	l.Unlock() //nolint:staticcheck // empty critical section: we only wait
 }
 
 // ProbeDVGateway opens a port at the DV Gateway Terminal baud rate, sends the
 // init flush and polls, and reports whether a poll ack (03 03 xx FF) arrived
 // within timeout. A CI-V port ignores these bytes (CI-V frames start FE FE).
 func ProbeDVGateway(name string, timeout time.Duration) (bool, error) {
-	probeMu.Lock()
-	defer probeMu.Unlock()
+	l := portLock(name)
+	l.Lock()
+	defer l.Unlock()
 
 	p, err := serial.Open(name, &serial.Mode{
 		BaudRate: 38400,

@@ -88,7 +88,7 @@ func (r *mmdvmPortReader) Read(p []byte) (int, error) {
 var errMmdvmTimeout = fmt.Errorf("mmdvm: read timeout")
 
 func (m *MMDVMRadio) Open(cfg Config) error {
-	waitForProbe()
+	waitForProbe(cfg.Port)
 	m.mu.Lock()
 	if m.open {
 		m.mu.Unlock()

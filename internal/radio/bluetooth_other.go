@@ -1,8 +1,7 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package radio
 
-// bluetoothInfo is only implemented on Linux (rfcomm + BlueZ). macOS
-// Bluetooth serial is unusable for radios, and Windows Bluetooth COM ports
-// are not identified yet.
+// bluetoothInfo is implemented on Linux (rfcomm + BlueZ) and Windows
+// (BTHENUM ports). macOS Bluetooth serial is unusable for radios.
 func bluetoothInfo(string) (btDevice, bool) { return btDevice{}, false }

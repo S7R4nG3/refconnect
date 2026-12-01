@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -24,9 +25,69 @@ const (
 	// busyHintAfter is how long a port may stay busy before we blame
 	// another program; ModemManager holds new ports for up to ~30s.
 	busyHintAfter = 30 * time.Second
-	probeTimeout  = 1500 * time.Millisecond
-	reprobeAfter  = 15 * time.Second
+
+	// A recognised Icom port gets a patient probe and frequent retries; an
+	// unidentified port (a radio behind a driver that hides its USB IDs, or
+	// more likely something else) a shorter probe and rarer retries.
+	knownProbeTimeout   = 1500 * time.Millisecond
+	unknownProbeTimeout = 1000 * time.Millisecond // init + 3 polls
+	knownReprobeAfter   = 15 * time.Second
+	unknownReprobeAfter = 30 * time.Second
+
+	// maxParallelProbes bounds how many ports are probed at once.
+	maxParallelProbes = 4
 )
+
+// probeTimeout and reprobeAfter return the probe settings for a port kind.
+func probeTimeout(k radio.ProbeKind) time.Duration {
+	if k == radio.ProbeKnown {
+		return knownProbeTimeout
+	}
+	return unknownProbeTimeout
+}
+
+func reprobeAfter(k radio.ProbeKind) time.Duration {
+	if k == radio.ProbeKnown {
+		return knownReprobeAfter
+	}
+	return unknownReprobeAfter
+}
+
+// probeResult is the outcome of one DV Gateway probe.
+type probeResult struct {
+	ok      bool
+	err     error
+	elapsed time.Duration
+	skipped bool // not run: the radio was being opened
+}
+
+// runProbes probes the named ports concurrently, at most maxParallel at a
+// time, and returns the results in the same order. Probes of different
+// ports don't share a lock, so the batch takes about as long as its slowest
+// probe rather than the sum. skip is checked before each probe starts.
+func runProbes(names []string, timeouts []time.Duration, maxParallel int,
+	probe func(string, time.Duration) (bool, error), skip func() bool) []probeResult {
+	results := make([]probeResult, len(names))
+	sem := make(chan struct{}, maxParallel)
+	var wg sync.WaitGroup
+	for i := range names {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if skip() {
+				results[i].skipped = true
+				return
+			}
+			start := time.Now()
+			ok, err := probe(names[i], timeouts[i])
+			results[i] = probeResult{ok: ok, err: err, elapsed: time.Since(start)}
+		}()
+	}
+	wg.Wait()
+	return results
+}
 
 // portScanner keeps the port selector in sync with attached radios: it
 // labels known radios, selects the most likely DV data port (and sets the
@@ -57,10 +118,25 @@ type portScanner struct {
 	userPicked string          // port the user chose by hand this session
 	locked     bool            // radio in use; selection disabled until disconnect
 	updating   bool            // suppresses OnChanged during programmatic updates
+
+	// mmdvmPort is the selected port when the user has set it to MMDVM by
+	// hand; the scan goroutine never sends DV Gateway polls to it.
+	mmdvmPort atomic.Value // string
 }
 
-// scan enumerates ports, publishes them, then probes unconfirmed Icom ports
-// and publishes again if any answered. force discards cached probe results.
+// noteProtocol records, for the scan goroutine, whether the selected port
+// is configured for MMDVM. Call on the UI thread after the port or protocol changes.
+func (s *portScanner) noteProtocol() {
+	port := ""
+	if s.a.cfg.Radio.Protocol == radio.ProtocolMMDVM {
+		port = s.a.cfg.Radio.Port
+	}
+	s.mmdvmPort.Store(port)
+}
+
+// scan enumerates ports, publishes them, then probes candidate ports in
+// parallel (unconfirmed Icom ports, and unidentified ports that might be a
+// radio) and publishes again with the results. force discards cached probe results.
 func (s *portScanner) scan(force bool) {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
@@ -107,32 +183,62 @@ func (s *portScanner) scan(force bool) {
 	s.logPorts(ports)
 	s.publish(ports)
 
-	changed := false
+	// Pick the ports to probe: unverified Icom ports, plus unidentified
+	// ports that might be a radio (see radio.DetectedPort.ProbeKind).
+	mmdvmPort, _ := s.mmdvmPort.Load().(string)
+	var idx []int
+	var names []string
+	var timeouts []time.Duration
 	for i := range ports {
 		p := &ports[i]
-		if p.Protocol != radio.ProtocolDVGateway || !p.IsUSB || p.Verified || p.Role == radio.RoleCIV {
+		kind := p.ProbeKind()
+		if kind == radio.ProbeNone || (kind == radio.ProbeUnknown && p.Name == mmdvmPort) {
 			continue
 		}
-		if t, ok := s.probed[p.Name]; ok && time.Since(t) < reprobeAfter {
+		if t, ok := s.probed[p.Name]; ok && time.Since(t) < reprobeAfter(kind) {
 			continue
 		}
-		if s.a.radioBusy.Load() {
-			return
+		idx = append(idx, i)
+		names = append(names, p.Name)
+		timeouts = append(timeouts, probeTimeout(kind))
+	}
+	if len(idx) == 0 || s.a.radioBusy.Load() {
+		return
+	}
+	results := runProbes(names, timeouts, maxParallelProbes, radio.ProbeDVGateway, s.a.radioBusy.Load)
+	if s.a.radioBusy.Load() {
+		return // the selection is locked now; don't disturb it
+	}
+
+	changed := false
+	for j, r := range results {
+		if r.skipped {
+			continue
 		}
-		ok, err := radio.ProbeDVGateway(p.Name, probeTimeout)
-		if radio.IsPortBusy(err) {
-			// Not an answer either way: retry on the next scan.
+		p := &ports[idx[j]]
+		known := p.ProbeKind() == radio.ProbeKnown
+		what := "probe " + p.Name
+		if !known {
+			what += " (unidentified port)"
+		}
+		took := r.elapsed.Round(time.Millisecond)
+		if radio.IsPortBusy(r.err) {
+			// Not an answer either way. A known radio is retried on the
+			// next scan; an unidentified port waits like a failed probe.
 			if _, seen := s.busySince[p.Name]; !seen {
 				s.busySince[p.Name] = time.Now()
-				log.Printf("detect: probe %s: port busy (another program has it open), will retry", p.Name)
+				log.Printf("detect: %s: port busy (another program has it open), will retry", what)
+			}
+			if !known {
+				s.probed[p.Name] = time.Now()
 			}
 			changed = true
 			continue
 		}
 		delete(s.busySince, p.Name)
-		if radio.IsPermissionDenied(err) {
+		if radio.IsPermissionDenied(r.err) {
 			if !s.denied[p.Name] {
-				log.Printf("detect: probe %s: permission denied", p.Name)
+				log.Printf("detect: %s: permission denied", what)
 			}
 			s.denied[p.Name] = true
 			s.probed[p.Name] = time.Now()
@@ -141,22 +247,21 @@ func (s *portScanner) scan(force bool) {
 		}
 		delete(s.denied, p.Name)
 		switch {
-		case err != nil:
-			log.Printf("detect: probe %s: %v", p.Name, err)
-		case ok:
-			log.Printf("detect: probe %s: DV Gateway answered", p.Name)
+		case r.err != nil:
+			log.Printf("detect: %s: %v (%s)", what, r.err, took)
+		case r.ok:
+			log.Printf("detect: %s: DV Gateway answered (%s)", what, took)
 		default:
-			log.Printf("detect: probe %s: no answer", p.Name)
+			log.Printf("detect: %s: no answer (%s)", what, took)
 		}
-		if ok {
+		if r.ok {
 			s.verified[p.Name] = true
 			delete(s.probed, p.Name)
 			p.MarkVerified()
-			changed = true
 		} else {
 			s.probed[p.Name] = time.Now()
-			changed = true // hint changes from "checking" to "not answering"
 		}
+		changed = true // hint changes from "checking" to verified or "not answering"
 	}
 	if changed {
 		radio.SortPorts(ports)
@@ -178,8 +283,8 @@ func (s *portScanner) logPorts(ports []radio.DetectedPort) {
 	s.lastLog = b.String()
 	log.Printf("detect: %d serial port(s):", len(ports))
 	for _, p := range ports {
-		log.Printf("detect:   %-32s usb=%v vid:pid=%s:%s serial=%q product=%q bt=%v bt_addr=%s bt_name=%q model=%q role=%q score=%d",
-			p.Name, p.IsUSB, p.VID, p.PID, p.SerialNumber, p.Product, p.Bluetooth, p.BTAddr, p.BTName, p.Model, p.Role, p.Score)
+		log.Printf("detect:   %-32s usb=%v vid:pid=%s:%s serial=%q product=%q bt=%v bt_in=%v bt_addr=%s bt_name=%q model=%q role=%q score=%d",
+			p.Name, p.IsUSB, p.VID, p.PID, p.SerialNumber, p.Product, p.Bluetooth, p.BTIncoming, p.BTAddr, p.BTName, p.Model, p.Role, p.Score)
 	}
 }
 
@@ -302,6 +407,7 @@ func (s *portScanner) updateHint() {
 		}
 	}
 	s.updateProtocol(sel)
+	s.noteProtocol()
 
 	if s.locked {
 		s.hint.SetText("Disconnect from the reflector to change radios.")
@@ -404,10 +510,12 @@ func buildPTTPanel(a *App) fyne.CanvasObject {
 		busySince: map[string]time.Time{},
 		denied:    map[string]bool{},
 	}
+	s.noteProtocol()
 
 	s.protoSelect = widget.NewSelect(radioProtocolLabels, func(label string) {
 		if val, ok := radioProtocols[label]; ok {
 			a.cfg.Radio.Protocol = val
+			s.noteProtocol()
 		}
 	})
 	s.protoRow = container.NewGridWithColumns(2, widget.NewLabel("Protocol"),
