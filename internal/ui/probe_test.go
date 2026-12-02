@@ -2,9 +2,17 @@ package ui
 
 import (
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
+
+	"github.com/S7R4nG3/refconnect/internal/config"
+	"github.com/S7R4nG3/refconnect/internal/radio"
 )
 
 func TestRunProbesParallel(t *testing.T) {
@@ -57,5 +65,52 @@ func TestRunProbesSkip(t *testing.T) {
 	res := runProbes([]string{"A", "B"}, []time.Duration{0, 0}, 4, probe, func() bool { return true })
 	if calls.Load() != 0 || !res[0].skipped || !res[1].skipped {
 		t.Errorf("probes ran while the radio was opening: calls=%d res=%+v", calls.Load(), res)
+	}
+}
+
+// A radio that is open but not answering polls gets a warning with the
+// model's setup steps, in place of the usual "disconnect to change" note.
+func TestHintWhenOpenRadioIsSilent(t *testing.T) {
+	test.NewTempApp(t)
+	const port = "/dev/cu.usbmodem12403"
+	a := &App{cfg: config.Default()}
+	a.cfg.Radio.Port = port
+	s := &portScanner{a: a, hint: widget.NewLabel(""), protoSelect: widget.NewSelect(nil, nil)}
+	s.protoRow = container.NewVBox(s.protoSelect)
+	s.ports = []radio.DetectedPort{{Name: port, IsUSB: true, Model: "Icom IC-705",
+		Protocol: radio.ProtocolDVGateway, Role: radio.RoleDVData}}
+
+	s.locked = true
+	s.updateHint()
+	if s.hint.Text != "Disconnect from the reflector to change radios." || s.hint.Importance != widget.LowImportance {
+		t.Errorf("answering radio: hint %q (importance %v)", s.hint.Text, s.hint.Importance)
+	}
+
+	s.silent = port
+	s.updateHint()
+	if !strings.HasPrefix(s.hint.Text, "Icom IC-705 isn't answering. Set MENU › 2 › DV GW") ||
+		s.hint.Importance != widget.WarningImportance {
+		t.Errorf("silent radio: hint %q (importance %v)", s.hint.Text, s.hint.Importance)
+	}
+
+	// After disconnecting, the failed session reads like a failed probe.
+	s.locked, s.silent = false, ""
+	s.failed = map[string]bool{port: true}
+	s.updateHint()
+	if !strings.Contains(s.hint.Text, "found but not answering") || s.hint.Importance != widget.WarningImportance {
+		t.Errorf("after disconnect: hint %q (importance %v)", s.hint.Text, s.hint.Importance)
+	}
+
+	s.failed = nil
+	s.ports[0].Verified = true
+	s.updateHint()
+	if s.hint.Importance != widget.LowImportance {
+		t.Errorf("verified radio: importance %v, want low", s.hint.Importance)
+	}
+
+	// A port the user picked by hand gets generic advice.
+	if got := s.notAnswering("/dev/cu.usbserial-A10"); !strings.Contains(got, "usbserial-A10") ||
+		!strings.Contains(got, "DV Gateway Terminal mode") {
+		t.Errorf("unidentified port: %q", got)
 	}
 }
