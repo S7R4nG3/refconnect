@@ -1,3 +1,13 @@
+## v0.18.0 (2026-12-01)
+
+### Feat
+
+- **radio**: identify Windows Bluetooth radios and probe unidentified ports
+
+### Fix
+
+- **radio**: show a checkmark for MMDVM radios once they connect
+
 ## v0.17.3 (2026-11-24)
 
 ### Fix
