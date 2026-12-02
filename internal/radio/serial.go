@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/S7R4nG3/refconnect/internal/dstar"
@@ -24,6 +25,36 @@ type SerialRadio struct {
 	frmCh  chan dstar.DVFrame
 	stopCh chan struct{}
 	wg     sync.WaitGroup // tracks readLoop + pollLoop
+
+	lastRx atomic.Int64 // UnixNano of the last frame from the radio; 0 = none yet
+
+	// OnResponding, if set, is told whether the radio is answering: true
+	// once it first replies (or replies again after going quiet), false when
+	// it hasn't replied for silenceTimeout. A radio that is plugged in but
+	// not in DV Gateway Terminal mode never replies. Set before Open; called
+	// from the poll goroutine, so it must not block.
+	OnResponding func(responding bool)
+}
+
+// silenceTimeout is how long the radio may go without sending a frame
+// before it is reported as not answering. Polls go out every second and a
+// radio in Terminal mode acks each one; a var so tests can shorten it.
+var silenceTimeout = 5 * time.Second
+
+// pollInterval is the keepalive poll period; a var so tests can shorten it.
+var pollInterval = time.Second
+
+// responding reports whether a radio is answering at now, given when the
+// port opened and when the radio last sent a frame (zero = never). known is
+// false during the grace period after opening, before the first reply.
+func responding(opened, lastRx, now time.Time) (ok, known bool) {
+	if !lastRx.IsZero() && now.Sub(lastRx) < silenceTimeout {
+		return true, true
+	}
+	if lastRx.IsZero() && now.Sub(opened) < silenceTimeout {
+		return false, false
+	}
+	return false, true
 }
 
 // NewSerialRadio returns a new, unopened SerialRadio.
@@ -59,6 +90,7 @@ func (r *SerialRadio) Open(cfg Config) error {
 	r.cfg = cfg
 	r.open = true
 	r.stopCh = make(chan struct{})
+	r.lastRx.Store(0)
 	log.Printf("radio: opened %s at %d baud", cfg.Port, baud)
 
 	// Send FF FF FF init/flush sequence. This clears any partial frame state
@@ -135,17 +167,6 @@ func (r *SerialRadio) readLoop() {
 	log.Printf("radio: readLoop started")
 	pollAckLogged := false
 
-	// Warn if we haven't heard anything from the radio after the first few polls.
-	// This fires once and helps distinguish "wrong port" from "wrong protocol".
-	noResponseTimer := time.AfterFunc(5*time.Second, func() {
-		if !pollAckLogged {
-			log.Printf("radio: WARNING — no response from radio after 5s of polling")
-			log.Printf("radio: check: (1) correct port selected, (2) radio in DV mode,")
-			log.Printf("radio: (3) USB connected to the port that showed DV data in device manager")
-		}
-	})
-	defer noResponseTimer.Stop()
-
 	for {
 		frm, err := readFrame(r.port)
 		if err != nil {
@@ -162,13 +183,15 @@ func (r *SerialRadio) readLoop() {
 			continue
 		}
 
-		switch frm.ftype {
-		case 0xFF:
+		if frm.ftype == 0xFF {
 			// Init flush echo or inter-frame noise — silently skip.
 			continue
+		}
+		r.lastRx.Store(time.Now().UnixNano())
+
+		switch frm.ftype {
 		case typePollAck:
 			if !pollAckLogged {
-				noResponseTimer.Stop()
 				log.Printf("radio: first poll ACK received — radio is communicating")
 				pollAckLogged = true
 			}
@@ -190,17 +213,37 @@ func (r *SerialRadio) readLoop() {
 
 // pollLoop sends a poll keepalive to the radio every second.
 // The radio requires regular polls or it stops sending DV data.
+// It also watches for replies, and reports through OnResponding when the
+// radio starts or stops answering.
 func (r *SerialRadio) pollLoop() {
 	defer r.wg.Done()
 	log.Printf("radio: pollLoop started")
 	pollCount := 0
-	ticker := time.NewTicker(1 * time.Second)
+	opened := time.Now()
+	var reported, wasOK bool // whether OnResponding has been called, and with what
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-r.stopCh:
 			return
 		case <-ticker.C:
+			var last time.Time
+			if ns := r.lastRx.Load(); ns != 0 {
+				last = time.Unix(0, ns)
+			}
+			if ok, known := responding(opened, last, time.Now()); known && (!reported || ok != wasOK) {
+				reported, wasOK = true, ok
+				if ok {
+					log.Printf("radio: radio is answering")
+				} else {
+					log.Printf("radio: WARNING — no reply from radio for %s; check the port and that the radio is in DV Gateway Terminal mode", silenceTimeout)
+				}
+				if r.OnResponding != nil {
+					r.OnResponding(ok)
+				}
+			}
+
 			r.mu.Lock()
 			if r.open {
 				if err := writePoll(r.port); err != nil {

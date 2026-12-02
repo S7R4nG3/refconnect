@@ -117,6 +117,7 @@ type portScanner struct {
 	deniedUI   map[string]bool // ports we lack permission to open
 	userPicked string          // port the user chose by hand this session
 	locked     bool            // radio in use; selection disabled until disconnect
+	silent     string          // port of the open radio while it isn't answering polls
 	updating   bool            // suppresses OnChanged during programmatic updates
 
 	// mmdvmPort is the selected port when the user has set it to MMDVM by
@@ -296,6 +297,59 @@ func (s *portScanner) radioOpened(port, protocol string) {
 	s.publish(s.enumerate())
 }
 
+// radioResponding handles the open DV Gateway radio starting or stopping
+// answering its keepalive polls. A radio that is plugged in but not in DV
+// Gateway Terminal mode never answers, so this is where users who skipped
+// that step find out. The live session outranks any earlier probe: an
+// answer verifies the port, and silence drops a stale checkmark and counts
+// as a failed probe, so the hint stays right after disconnecting. Call off
+// the UI thread.
+func (s *portScanner) radioResponding(port string, ok bool) {
+	s.scanMu.Lock()
+	// radioBusy is false if the radio closed again before this ran.
+	if !s.a.radioBusy.Load() {
+		s.scanMu.Unlock()
+		return
+	}
+	if ok {
+		s.verified[port] = radio.ProtocolDVGateway
+		delete(s.probed, port)
+	} else {
+		delete(s.verified, port)
+		s.probed[port] = time.Now()
+	}
+	s.publish(s.enumerate())
+	s.scanMu.Unlock()
+
+	fyne.Do(func() {
+		if !s.locked {
+			return
+		}
+		if ok {
+			if s.silent == port {
+				s.a.appendLog("Radio is answering now.")
+			}
+			s.silent = ""
+		} else {
+			s.silent = port
+			s.a.appendLog(s.notAnswering(port) + " See \"Need help?\" under the radio port for setup steps.")
+		}
+		s.updateHint()
+	})
+}
+
+// notAnswering explains a radio on port that doesn't answer DV Gateway
+// polls, with the menu steps for a recognised model.
+func (s *portScanner) notAnswering(port string) string {
+	for _, p := range s.ports {
+		if p.Name == port && p.Model != "" && p.Protocol == radio.ProtocolDVGateway {
+			return p.Model + " isn't answering. " + dvGatewayHint(p.Model)
+		}
+	}
+	return "The radio isn't answering on " + filepath.Base(port) +
+		". Check that this is its DV data port and that it is in DV Gateway Terminal mode." // no "on USB": e.g. an IC-9700 on its DATA jack via a USB-serial cable
+}
+
 // radioClosed drops an MMDVM confirmation when the radio closes. Nothing
 // can re-check it without opening the port, and a Bluetooth port stays
 // listed while the radio is off, so a kept checkmark could go stale. A
@@ -451,8 +505,17 @@ func (s *portScanner) updateHint() {
 	s.updateProtocol(sel)
 	s.noteProtocol()
 
+	// Problems the user has to fix stand out; everything else stays muted.
+	s.hint.Importance = widget.LowImportance
+	warn := func() { s.hint.Importance = widget.WarningImportance }
+
 	if s.locked {
-		s.hint.SetText("Disconnect from the reflector to change radios.")
+		text := "Disconnect from the reflector to change radios."
+		if s.silent != "" && s.silent == s.a.cfg.Radio.Port {
+			text = s.notAnswering(s.silent)
+			warn()
+		}
+		s.hint.SetText(text)
 		s.hint.Show()
 		return
 	}
@@ -477,11 +540,14 @@ func (s *portScanner) updateHint() {
 	case sel.Role == radio.RoleCIV:
 		text = "This is the radio's CI-V control port. Choose its DV data port instead."
 	case s.deniedUI[sel.Name]:
+		warn()
 		text = "No permission to open " + filepath.Base(sel.Name) +
 			". Run \"sudo usermod -aG dialout $USER\", then log out and back in."
 	case s.busyLong[sel.Name]:
+		warn()
 		text = sel.Model + " found, but another program is using it. Close other radio software, then press refresh."
 	case s.failed[sel.Name]:
+		warn()
 		text = sel.Model + " found but not answering. " + dvGatewayHint(sel.Model)
 	default:
 		text = "Checking " + sel.Model + "…"
@@ -555,6 +621,7 @@ func buildPTTPanel(a *App) fyne.CanvasObject {
 	s.noteProtocol()
 	a.onRadioOpened = s.radioOpened
 	a.onRadioClosed = s.radioClosed
+	a.onRadioResponding = s.radioResponding
 
 	s.protoSelect = widget.NewSelect(radioProtocolLabels, func(label string) {
 		if val, ok := radioProtocols[label]; ok {
@@ -589,6 +656,7 @@ func buildPTTPanel(a *App) fyne.CanvasObject {
 	a.radioInUse.AddListener(binding.NewDataListener(func() {
 		locked, _ := a.radioInUse.Get()
 		s.locked = locked
+		s.silent = "" // a new session (or none) starts with no verdict
 		if locked {
 			s.portSelect.Disable()
 			refreshBtn.Disable()

@@ -58,6 +58,9 @@ type App struct {
 	// buildPTTPanel and called off the UI thread.
 	onRadioOpened func(port, protocol string)
 	onRadioClosed func(port string)
+	// onRadioResponding reports whether a DV Gateway radio is answering its
+	// keepalive polls; set by buildPTTPanel, called off the UI thread.
+	onRadioResponding func(port string, responding bool)
 
 	// Shared data bindings updated from any goroutine, consumed by widgets.
 	statusText  binding.String
@@ -528,7 +531,13 @@ func (a *App) openRadio(portName string) {
 		m.Notify = a.appendLog
 		r = m
 	} else {
-		r = radio.NewSerialRadio()
+		sr := radio.NewSerialRadio()
+		sr.OnResponding = func(ok bool) {
+			if a.onRadioResponding != nil {
+				go a.onRadioResponding(portName, ok)
+			}
+		}
+		r = sr
 	}
 	cfg := radio.Config{
 		Port: portName,
