@@ -52,7 +52,7 @@ type DetectedPort struct {
 	BTAddr       string // remote Bluetooth address, when known
 	BTName       string // remote Bluetooth device name, when known
 	BTIncoming   bool   // Windows incoming Bluetooth port (no remote device)
-	Verified     bool   // radio answered a DV Gateway poll on this port
+	Verified     bool   // radio answered on this port (DV Gateway probe or MMDVM open)
 	Score        int    // higher = more likely the radio's DV data port
 }
 
@@ -306,23 +306,35 @@ func SortPorts(ports []DetectedPort) {
 	})
 }
 
-// MarkVerified records a successful probe and re-scores the port. A port
-// that answered a DV Gateway poll is a DV data port even when its USB
-// details didn't say so (e.g. a Windows driver that hides the VID/PID), so
-// any missing identity is filled in.
-func (p *DetectedPort) MarkVerified() {
+// MarkVerified records a successful DV Gateway probe and re-scores the
+// port. A port that answered a DV Gateway poll is a DV data port even when
+// its USB details didn't say so (e.g. a Windows driver that hides the
+// VID/PID), so any missing identity is filled in.
+func (p *DetectedPort) MarkVerified() { p.MarkAnswered(ProtocolDVGateway) }
+
+// MarkAnswered records that the radio on p answered in protocol (a DV
+// Gateway probe, or an MMDVM handshake when the port was opened) and
+// re-scores the port, filling in any identity its USB or Bluetooth details
+// didn't give. MMDVM radios are never probed (see ProbeKind), so a
+// successful open is the only way they are confirmed.
+func (p *DetectedPort) MarkAnswered(protocol string) {
 	if p.Verified {
 		return
 	}
 	p.Verified = true
 	p.Score += 100
 	if p.Protocol == "" {
-		p.Protocol = ProtocolDVGateway
+		p.Protocol = protocol
 		if p.Model == "" {
-			p.Model = "Icom radio" // DV Gateway Terminal is Icom's protocol
+			switch protocol {
+			case ProtocolDVGateway:
+				p.Model = "Icom radio" // DV Gateway Terminal is Icom's protocol
+			case ProtocolMMDVM:
+				p.Model = "MMDVM radio"
+			}
 		}
 	}
-	if p.Role == "" {
+	if p.Role == "" && p.Protocol == ProtocolDVGateway {
 		p.Role = RoleDVData
 	}
 }

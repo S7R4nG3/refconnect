@@ -51,6 +51,13 @@ type App struct {
 	// set, since swapping radios mid-session would cut off streams.
 	radioBusy  atomic.Bool
 	radioInUse binding.Bool
+	radioPort  string // port the radio was opened on
+
+	// onRadioOpened and onRadioClosed tell the port scanner that the radio
+	// opened (in the given protocol) or closed on a port; set by
+	// buildPTTPanel and called off the UI thread.
+	onRadioOpened func(port, protocol string)
+	onRadioClosed func(port string)
 
 	// Shared data bindings updated from any goroutine, consumed by widgets.
 	statusText  binding.String
@@ -532,7 +539,11 @@ func (a *App) openRadio(portName string) {
 		return
 	}
 	a.radio = r
+	a.radioPort = portName
 	a.appendLog("Radio opened on " + portName)
+	if a.onRadioOpened != nil {
+		go a.onRadioOpened(portName, a.cfg.Radio.Protocol)
+	}
 
 	if a.reflector != nil && a.reflector.State() == protocol.StateConnected {
 		a.startRouter()
@@ -549,6 +560,9 @@ func (a *App) closeRadio() {
 		a.radio.Close() //nolint:errcheck
 		a.radio = nil
 		a.appendLog("Radio closed.")
+		if a.onRadioClosed != nil {
+			go a.onRadioClosed(a.radioPort)
+		}
 	}
 	a.setRadioBusy(false)
 }

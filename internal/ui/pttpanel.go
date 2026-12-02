@@ -104,7 +104,7 @@ type portScanner struct {
 
 	// Scan goroutine state, guarded by scanMu.
 	scanMu    sync.Mutex
-	verified  map[string]bool      // ports that answered a probe
+	verified  map[string]string    // port → protocol it answered in (probe, or MMDVM open)
 	probed    map[string]time.Time // last failed probe per port
 	busySince map[string]time.Time // ports another program had open at last probe
 	denied    map[string]bool      // ports we lack permission to open
@@ -144,42 +144,13 @@ func (s *portScanner) scan(force bool) {
 		return
 	}
 	if force {
-		s.verified = map[string]bool{}
+		s.verified = map[string]string{}
 		s.probed = map[string]time.Time{}
 		s.busySince = map[string]time.Time{}
 		s.denied = map[string]bool{}
 	}
 
-	ports := radio.DetectPorts()
-	present := map[string]bool{}
-	for i := range ports {
-		present[ports[i].Name] = true
-		if s.verified[ports[i].Name] {
-			ports[i].MarkVerified()
-		}
-	}
-	// Forget ports that were unplugged so a re-plugged radio is re-probed.
-	for name := range s.verified {
-		if !present[name] {
-			delete(s.verified, name)
-		}
-	}
-	for name := range s.probed {
-		if !present[name] {
-			delete(s.probed, name)
-		}
-	}
-	for name := range s.busySince {
-		if !present[name] {
-			delete(s.busySince, name)
-		}
-	}
-	for name := range s.denied {
-		if !present[name] {
-			delete(s.denied, name)
-		}
-	}
-	radio.SortPorts(ports)
+	ports := s.enumerate()
 	s.logPorts(ports)
 	s.publish(ports)
 
@@ -255,7 +226,7 @@ func (s *portScanner) scan(force bool) {
 			log.Printf("detect: %s: no answer (%s)", what, took)
 		}
 		if r.ok {
-			s.verified[p.Name] = true
+			s.verified[p.Name] = radio.ProtocolDVGateway
 			delete(s.probed, p.Name)
 			p.MarkVerified()
 		} else {
@@ -267,6 +238,77 @@ func (s *portScanner) scan(force bool) {
 		radio.SortPorts(ports)
 		s.publish(ports)
 	}
+}
+
+// enumerate lists the ports, applies cached verifications, forgets state
+// for ports that were unplugged, and sorts best first. Caller holds scanMu.
+func (s *portScanner) enumerate() []radio.DetectedPort {
+	ports := radio.DetectPorts()
+	present := map[string]bool{}
+	for i := range ports {
+		present[ports[i].Name] = true
+		if proto, ok := s.verified[ports[i].Name]; ok {
+			ports[i].MarkAnswered(proto)
+		}
+	}
+	// Forget ports that were unplugged so a re-plugged radio is re-probed.
+	for name := range s.verified {
+		if !present[name] {
+			delete(s.verified, name)
+		}
+	}
+	for name := range s.probed {
+		if !present[name] {
+			delete(s.probed, name)
+		}
+	}
+	for name := range s.busySince {
+		if !present[name] {
+			delete(s.busySince, name)
+		}
+	}
+	for name := range s.denied {
+		if !present[name] {
+			delete(s.denied, name)
+		}
+	}
+	radio.SortPorts(ports)
+	return ports
+}
+
+// radioOpened marks port as answering in protocol once the radio opened on
+// it, so it shows a checkmark like a probed port. Only an MMDVM open proves
+// the radio answered (its handshake reads the modem version; a DV Gateway
+// open just opens the port), and MMDVM radios are never probed, so this is
+// how they get confirmed. Call off the UI thread.
+func (s *portScanner) radioOpened(port, protocol string) {
+	if protocol != radio.ProtocolMMDVM {
+		return
+	}
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	// radioBusy is false if the radio closed again before this ran.
+	if _, ok := s.verified[port]; ok || !s.a.radioBusy.Load() {
+		return
+	}
+	s.verified[port] = protocol
+	delete(s.probed, port)
+	s.publish(s.enumerate())
+}
+
+// radioClosed drops an MMDVM confirmation when the radio closes. Nothing
+// can re-check it without opening the port, and a Bluetooth port stays
+// listed while the radio is off, so a kept checkmark could go stale. A
+// probed DV Gateway port keeps its checkmark until it is unplugged.
+func (s *portScanner) radioClosed(port string) {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	// radioBusy is true if the radio was reopened before this ran.
+	if s.verified[port] != radio.ProtocolMMDVM || s.a.radioBusy.Load() {
+		return
+	}
+	delete(s.verified, port)
+	s.publish(s.enumerate())
 }
 
 // logPorts writes the detected port list to the log whenever it changes,
@@ -505,12 +547,14 @@ func buildPTTPanel(a *App) fyne.CanvasObject {
 	s := &portScanner{
 		a:         a,
 		hint:      hint,
-		verified:  map[string]bool{},
+		verified:  map[string]string{},
 		probed:    map[string]time.Time{},
 		busySince: map[string]time.Time{},
 		denied:    map[string]bool{},
 	}
 	s.noteProtocol()
+	a.onRadioOpened = s.radioOpened
+	a.onRadioClosed = s.radioClosed
 
 	s.protoSelect = widget.NewSelect(radioProtocolLabels, func(label string) {
 		if val, ok := radioProtocols[label]; ok {

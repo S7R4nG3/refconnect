@@ -158,3 +158,25 @@ func TestPortErrorClassification(t *testing.T) {
 		t.Error("non-PortError classified as busy/denied")
 	}
 }
+
+func TestMarkAnsweredMMDVM(t *testing.T) {
+	// A Bluetooth TH-D75 confirmed by its MMDVM handshake keeps its
+	// Bluetooth label and gains a checkmark, not a DV data role.
+	p := DetectedPort{Name: "COM8", Bluetooth: true, BTName: "TH-D75"}
+	classifyBluetooth(&p)
+	score := p.Score
+	p.MarkAnswered(ProtocolMMDVM)
+	if got, want := p.Label(), "✓ Kenwood TH-D75 · Bluetooth (COM8)"; got != want {
+		t.Errorf("Label() = %q, want %q", got, want)
+	}
+	if p.Role != "" || p.Protocol != ProtocolMMDVM || p.Score != score+100 {
+		t.Errorf("after MarkAnswered: role=%q protocol=%q score=%d (was %d)", p.Role, p.Protocol, p.Score, score)
+	}
+
+	// An unidentified port opened as MMDVM by hand is labelled as one.
+	u := DetectedPort{Name: "COM9", Bluetooth: true, BTAddr: "AA:BB:CC:DD:EE:FF"}
+	u.MarkAnswered(ProtocolMMDVM)
+	if u.Protocol != ProtocolMMDVM || u.Model != "MMDVM radio" || u.Role != "" {
+		t.Errorf("unidentified MMDVM port: protocol=%q model=%q role=%q", u.Protocol, u.Model, u.Role)
+	}
+}
