@@ -558,3 +558,48 @@ func TestOffModule(t *testing.T) {
 		}
 	}
 }
+
+func TestOtherGateway(t *testing.T) {
+	refl := &Router{cfg: Config{ReflectorCall: "REF001", ReflectorModule: 'C'}}
+	rptr := &Router{cfg: Config{ReflectorCall: "W4NYR", ReflectorModule: 'C', Repeater: true}}
+	none := &Router{}
+	for _, tc := range []struct {
+		rt         *Router
+		rpt1, rpt2 string
+		want       bool
+	}{
+		{refl, "REF001 C", "KK4BXE G", true}, // seen on REF001 C: CQ and a REF077CL link command
+		{refl, "REF001 C", "AC7O   G", true},
+		{refl, "ON4DRX C", "REF001 C", false},
+		{refl, "REF001 C", "REF001 G", false},
+		{refl, "K3NF   B", "REF054 B", false}, // another reflector, not a gateway: passes
+		{rptr, "W4NYR  C", "W4NYR  G", false},
+		{rptr, "REF001 C", "KK4BXE G", true},
+		{none, "REF001 C", "KK4BXE G", false}, // no link: nothing to compare
+	} {
+		_, got := tc.rt.otherGateway(dstar.DVHeader{RPT1: tc.rpt1, RPT2: tc.rpt2})
+		if got != tc.want {
+			t.Errorf("otherGateway(RPT1=%q RPT2=%q, link %q) = %v, want %v", tc.rpt1, tc.rpt2, tc.rt.cfg.ReflectorCall, got, tc.want)
+		}
+	}
+}
+
+func TestRXOtherGatewayStreamIsDropped(t *testing.T) {
+	rt, rad, ref := startRouterWith(t, Config{ReflectorCall: "REF001", ReflectorModule: 'C'})
+
+	gw := testHeader
+	gw.MyCall, gw.RPT1, gw.RPT2, gw.StreamID = "KK4UDR  ", "REF001 C", "KK4BXE G", 0xBBBB
+	ref.hdrCh <- gw
+	ref.frmCh <- dstar.DVFrame{StreamID: 0xBBBB}
+	ref.frmCh <- dstar.DVFrame{StreamID: 0xBBBB, End: true}
+
+	on := testHeader
+	on.StreamID = 0xC0C0
+	ref.hdrCh <- on
+	if e := nextRX(t, rt); e.Header == nil || e.Header.StreamID != 0xC0C0 {
+		t.Fatalf("first RX event = %+v, want the REF001 C stream's header", e)
+	}
+	if n := rad.headerCount(); n != 1 {
+		t.Fatalf("radio got %d headers, want 1", n)
+	}
+}

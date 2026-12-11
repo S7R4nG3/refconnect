@@ -20,25 +20,25 @@ func parseURL(raw string) *url.URL {
 //
 //	┌──────────────────┬──────────────────┐
 //	│  Connect panel   │  Status panel    │  ← top row (HSplit)
-//	│                  ├──────────────────┤
+//	│                  ├──────────────────┤  ← draggable (VSplit): more Last Heard
 //	│                  │  Radio/PTT panel │
 //	├──────────────────┴──────────────────┤
-//	│         [Logs] (collapsed)          │  ← toggle button + collapsible log
+//	│  log (collapsed; draggable divider) │  ← VSplit under the panels when open
+//	├─────────────────────────────────────┤
+//	│   Need help? [Logs]                 │  ← footer: help link, log toggle
 //	└─────────────────────────────────────┘
 func buildMainWindow(a *App) fyne.CanvasObject {
 	connect := buildConnectPanel(a)
 	status := buildStatusPanel(a)
 	ptt := buildPTTPanel(a)
-	logContent, logToggleBtn := buildLogPanel(a)
 
-	top := container.NewHSplit(
-		container.NewPadded(connect),
-		container.NewVBox(
-			container.NewPadded(status),
-			container.NewPadded(ptt),
-		),
-	)
+	// Drag the divider between Status and Radio down to see more of the
+	// Last Heard list. It starts with Status at its minimum height.
+	right := container.NewVSplit(container.NewPadded(status), container.NewPadded(ptt))
+	right.Offset = 0
+	top := container.NewHSplit(container.NewPadded(connect), right)
 	top.SetOffset(0.6)
+	logSplit, logToggleBtn := buildLogPanel(a, top)
 
 	repoURL := parseURL("https://github.com/S7R4nG3/refconnect")
 	ghBtn := widget.NewButtonWithIcon("", resourceGithubMarkSvg, func() {
@@ -62,7 +62,10 @@ func buildMainWindow(a *App) fyne.CanvasObject {
 	})
 	darkControls := container.NewHBox(widget.NewLabel("Dark mode"), darkSwitch)
 
-	footer := container.NewBorder(nil, nil, darkControls, logToggleBtn, centeredNotice)
+	helpLink := widget.NewHyperlink("Need help? Check the docs!",
+		parseURL("https://github.com/S7R4nG3/refconnect/wiki/Connecting-Radios"))
 
-	return container.NewBorder(nil, container.NewVBox(logContent, footer), nil, nil, top)
+	footer := container.NewBorder(nil, nil, darkControls, container.NewHBox(helpLink, logToggleBtn), centeredNotice)
+
+	return container.NewBorder(nil, footer, nil, nil, logSplit)
 }

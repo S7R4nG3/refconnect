@@ -38,6 +38,10 @@ type Event struct {
 	Delivered bool
 	// Note is an informational message for the activity log.
 	Note string
+
+	// Check, when set, reports a Radio Check's progress (see CheckState);
+	// such events carry no Header or Frame.
+	Check CheckState
 }
 
 // rxStreamGap is the silence after which the next RX voice frame is treated
@@ -94,6 +98,12 @@ type Config struct {
 	// It is read once per transmission, at the header, so toggling it
 	// mid-transmission can't leave a partial sentence.
 	HidePosition func() bool
+
+	// RadioCheck, if set, is called at each transmission's header and
+	// reports whether that transmission is a Radio Check, consuming the
+	// request: it is recorded instead of sent to the reflector, and played
+	// back to the radio (see radiocheck.go).
+	RadioCheck func() bool
 }
 
 // Router routes DV frames between a radio and a reflector.
@@ -153,9 +163,21 @@ type Router struct {
 
 	// txText holds the slow-data blocks of the 20-char D-STAR text message.
 	txText [4][6]byte
+
+	// Radio Check state. check and checkCancel are owned by txLoop;
+	// checkPlaying is guarded by outMu, which rxLoop holds while writing
+	// to the radio. rxHeld/rxHeldNoted are owned by rxLoop.
+	check        radioCheck
+	checkCancel  func()
+	outMu        sync.Mutex
+	checkPlaying bool
+	rxHeld       bool // reflector audio was held back for playback
+	rxHeldNoted  bool // noteCheckHeld already sent for this stream
 }
 
-// New creates a Router.  Call Start to begin routing.
+// New creates a Router.  Call Start to begin routing. ref may be nil when no
+// reflector is linked: the radio's transmissions are then dropped, except a
+// Radio Check.
 func New(r radio.RadioInterface, ref protocol.Reflector, cfg Config) *Router {
 	rt := &Router{
 		radio:     r,
@@ -214,6 +236,14 @@ func withModule(call string, mod byte) string {
 	b := []byte(dstar.PadCallsign(call, 8))
 	b[7] = mod
 	return string(b)
+}
+
+// txAllowed reports whether the radio's transmissions can go to the reflector.
+func (rt *Router) txAllowed() bool {
+	if rt.reflector == nil {
+		return false
+	}
+	return !rt.cfg.DropTXWhenDisconnected || rt.reflector.State() == protocol.StateConnected
 }
 
 // Events returns the channel of routing events consumed by the UI.
@@ -297,12 +327,30 @@ func (rt *Router) txLoop() {
 				rt.txMu.Unlock()
 				rt.txBusy = false
 			}
+			rt.discardCheck()
 			return
+		case <-rt.check.idleC():
+			log.Printf("router: Radio Check — radio went quiet without an end-of-stream frame")
+			rt.finishCheck()
 		case hdr, ok := <-rt.radio.RxHeaders():
 			if !ok {
 				return
 			}
-			if rt.cfg.DropTXWhenDisconnected && rt.reflector.State() != protocol.StateConnected {
+			// Keying up stops a Radio Check playback, and ends a recording
+			// whose End frame was lost.
+			rt.cancelCheck()
+			if rt.check.recording {
+				rt.discardCheck()
+			}
+			if rt.cfg.RadioCheck != nil && rt.cfg.RadioCheck() {
+				if rt.txBusy { // the last transmission never ended
+					rt.txMu.Unlock()
+					rt.txBusy = false
+				}
+				rt.startCheck(hdr)
+				continue
+			}
+			if !rt.txAllowed() {
 				continue
 			}
 			// Claim the TX path for the duration of this transmission.
@@ -340,7 +388,11 @@ func (rt *Router) txLoop() {
 			if !ok {
 				return
 			}
-			if rt.cfg.DropTXWhenDisconnected && rt.reflector.State() != protocol.StateConnected {
+			if rt.check.recording {
+				rt.recordCheck(frm)
+				continue
+			}
+			if !rt.txAllowed() {
 				// Link went down mid-transmission: drop this frame, but still
 				// release the TX claim at end-of-stream. Otherwise txMu stays
 				// locked forever and every subsequent SendBeacon blocks.
@@ -550,31 +602,36 @@ func (rt *Router) handleDPRSSentence(sentence string) {
 // rxLoop reads from the reflector and forwards to the radio (RX path).
 func (rt *Router) rxLoop() {
 	defer rt.wg.Done()
+	// Without a reflector the channels stay nil and never deliver.
+	var rxHdrs <-chan dstar.DVHeader
+	var rxFrms <-chan dstar.DVFrame
+	if rt.reflector != nil {
+		rxHdrs, rxFrms = rt.reflector.RxHeaders(), rt.reflector.RxFrames()
+	}
 	for {
 		select {
 		case <-rt.stopCh:
 			return
-		case hdr, ok := <-rt.reflector.RxHeaders():
+		case hdr, ok := <-rxHdrs:
 			if !ok {
 				return
 			}
 			if mod, off := rt.offModule(hdr); off {
 				log.Printf("router: RX header for module %c, not %c — dropping stream %04X: MYCALL=%q RPT1=%q RPT2=%q",
 					mod, rt.cfg.ReflectorModule, hdr.StreamID, hdr.MyCall, hdr.RPT1, hdr.RPT2)
-				if hdr.StreamID != 0 {
-					now := time.Now()
-					for id, seen := range rt.rxOffModule {
-						if now.Sub(seen) > offModuleExpiry {
-							delete(rt.rxOffModule, id)
-						}
-					}
-					rt.rxOffModule[hdr.StreamID] = now
-				}
+				rt.dropStream(hdr.StreamID)
+				continue
+			}
+			if gw, other := rt.otherGateway(hdr); other {
+				log.Printf("router: RX header addressed to %s's gateway, not %s — dropping stream %04X: MYCALL=%q URCALL=%q RPT1=%q RPT2=%q",
+					gw, rt.cfg.ReflectorCall, hdr.StreamID, hdr.MyCall, hdr.YourCall, hdr.RPT1, hdr.RPT2)
+				rt.dropStream(hdr.StreamID)
 				continue
 			}
 			delete(rt.rxOffModule, hdr.StreamID)
 			log.Printf("router: RX header from reflector: MYCALL=%q URCALL=%q RPT1=%q RPT2=%q",
 				hdr.MyCall, hdr.YourCall, hdr.RPT1, hdr.RPT2)
+			rt.rxHeld, rt.rxHeldNoted = false, false
 			delivered := rt.deliverRX(func() error { return rt.radio.SendHeader(hdr) })
 			rt.rxHeaderDelivered = delivered
 			rt.rxNoHeaderNoted = false
@@ -583,9 +640,14 @@ func (rt *Router) rxLoop() {
 			rt.rxStreamOpen = true
 			rt.rxStreamID = hdr.StreamID
 			h := hdr
-			rt.emit(Event{Direction: DirRX, Header: &h, Delivered: delivered})
+			evt := Event{Direction: DirRX, Header: &h, Delivered: delivered, Note: rt.heldNote()}
+			if evt.Note != "" {
+				rt.emitWait(evt)
+			} else {
+				rt.emit(evt)
+			}
 
-		case frm, ok := <-rt.reflector.RxFrames():
+		case frm, ok := <-rxFrms:
 			if !ok {
 				return
 			}
@@ -619,9 +681,23 @@ func (rt *Router) rxLoop() {
 			}
 			rt.rxLastFrame = time.Now()
 
+			// A stream held back during a Radio Check playback gets its
+			// header again once playback is over.
+			if rt.rxHeld && rt.rxStreamOpen {
+				rt.rxHeld = false
+				hdr := rt.rxHeader
+				rt.rxHeaderDelivered = rt.deliverRX(func() error { return rt.radio.SendHeader(hdr) })
+				if rt.rxHeaderDelivered {
+					log.Printf("router: Radio Check playback over — re-sent RX header for %q", hdr.MyCall)
+				}
+			}
+
 			sent := rt.deliverRX(func() error { return rt.radio.SendFrame(frm) })
 			f := frm
 			evt := Event{Direction: DirRX, Frame: &f, Delivered: sent && rt.rxHeaderDelivered, Note: note}
+			if held := rt.heldNote(); held != "" {
+				evt.Note = held
+			}
 			if sent && !rt.rxHeaderDelivered && !rt.rxNoHeaderNoted {
 				rt.rxNoHeaderNoted = true
 				log.Printf("router: RX voice reaching radio without a delivered header")
@@ -631,6 +707,7 @@ func (rt *Router) rxLoop() {
 				rt.rxHeaderDelivered = false
 				rt.rxNoHeaderNoted = false
 				rt.rxStreamOpen = false
+				rt.rxHeld, rt.rxHeldNoted = false, false
 			}
 			if evt.Note != "" {
 				rt.emitWait(evt) // don't let a full queue drop the note
@@ -644,6 +721,38 @@ func (rt *Router) rxLoop() {
 // offModuleExpiry: a dropped off-module stream not heard from for this long
 // is forgotten.
 const offModuleExpiry = 5 * time.Second
+
+// dropStream drops the rest of an RX stream whose header was rejected:
+// its voice frames are recognised by stream ID until End or offModuleExpiry.
+func (rt *Router) dropStream(id uint16) {
+	if id == 0 {
+		return
+	}
+	now := time.Now()
+	for old, seen := range rt.rxOffModule {
+		if now.Sub(seen) > offModuleExpiry {
+			delete(rt.rxOffModule, old)
+		}
+	}
+	rt.rxOffModule[id] = now
+}
+
+// otherGateway reports whether an RX header is addressed to another
+// station's gateway (RPT2 "<call>  G" for a call that isn't the linked
+// reflector's or repeater's), and whose. A reflector relays such streams,
+// e.g. a user's link command to their own gateway (RPT1 "REF001 C",
+// RPT2 "KK4BXE G", URCALL "REF077CL"), but they aren't traffic on the
+// link, so they aren't played or listed.
+func (rt *Router) otherGateway(hdr dstar.DVHeader) (string, bool) {
+	if rt.cfg.ReflectorCall == "" || len(hdr.RPT2) != 8 || hdr.RPT2[7] != 'G' {
+		return "", false
+	}
+	call := strings.TrimRight(hdr.RPT2[:7], " ")
+	if call == "" || strings.EqualFold(call, rt.cfg.ReflectorCall) {
+		return "", false
+	}
+	return call, true
+}
 
 // offModule reports whether an RX header belongs to a module of the linked
 // reflector or repeater other than ours, and which. A REF reflector or a
@@ -686,8 +795,15 @@ func (rt *Router) offModule(hdr dstar.DVHeader) (byte, bool) {
 
 // deliverRX sends to the radio if it is open, reporting whether the write
 // happened. A temporarily unusable link (radio.ErrLinkDown) isn't an error:
-// the radio reports its own link state.
+// the radio reports its own link state. While a Radio Check plays back,
+// nothing is written and rxHeld is set.
 func (rt *Router) deliverRX(send func() error) bool {
+	rt.outMu.Lock()
+	defer rt.outMu.Unlock()
+	if rt.checkPlaying {
+		rt.rxHeld = true
+		return false
+	}
 	if !rt.radio.IsOpen() {
 		return false
 	}
@@ -696,6 +812,16 @@ func (rt *Router) deliverRX(send func() error) bool {
 		rt.emit(Event{Direction: DirRX, Err: err})
 	}
 	return err == nil
+}
+
+// heldNote returns noteCheckHeld the first time a stream is held back for a
+// Radio Check playback, else "".
+func (rt *Router) heldNote() string {
+	if !rt.rxHeld || rt.rxHeldNoted {
+		return ""
+	}
+	rt.rxHeldNoted = true
+	return noteCheckHeld
 }
 
 // emitWait is emit for events that must not be dropped; it blocks until the

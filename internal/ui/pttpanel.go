@@ -332,7 +332,7 @@ func (s *portScanner) radioResponding(port string, ok bool) {
 			s.silent = ""
 		} else {
 			s.silent = port
-			s.a.appendLog(s.notAnswering(port) + " See \"Need help?\" under the radio port for setup steps.")
+			s.a.appendLog(s.notAnswering(port) + " See \"Need help?\" next to the Logs button for setup steps.")
 		}
 		s.updateHint()
 	})
@@ -672,9 +672,6 @@ func buildPTTPanel(a *App) fyne.CanvasObject {
 	portRow := container.NewBorder(nil, nil, nil, refreshBtn,
 		container.NewThemeOverride(s.portSelect, readableDisabledTheme{}))
 
-	helpLink := widget.NewHyperlink("Need help? Check the docs!",
-		parseURL("https://github.com/S7R4nG3/refconnect/wiki/Connecting-Radios"))
-
 	aprsCheck := widget.NewCheckWithData("Enable APRS", a.aprsEnabled)
 
 	return container.NewVBox(
@@ -682,6 +679,6 @@ func buildPTTPanel(a *App) fyne.CanvasObject {
 		portRow,
 		s.protoRow,
 		container.NewThemeOverride(hint, readableDisabledTheme{}),
-		container.NewBorder(nil, nil, aprsCheck, helpLink),
+		container.NewBorder(nil, nil, aprsCheck, buildRadioCheckButton(a)),
 	)
 }

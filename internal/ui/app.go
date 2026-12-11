@@ -68,8 +68,22 @@ type App struct {
 	rxActive    binding.Bool
 	txActive    binding.Bool
 	linkState   binding.String
-	lastHeard   binding.String
 	aprsEnabled binding.Bool
+
+	// heard is the Last Heard list shown in the status panel.
+	heard heardList
+
+	// linkActive is set from Connect until Disconnect (connect panel);
+	// Radio Check is only offered while it is false.
+	linkActive binding.Bool
+
+	// radioCheck is the Radio Check button's state (see radiocheck.go);
+	// radioCheckArmed is set while armed, and taken by the router at the
+	// next transmission's header; radioCheckSession is set while the radio
+	// is open for a Radio Check.
+	radioCheck        binding.String
+	radioCheckArmed   atomic.Bool
+	radioCheckSession atomic.Bool
 
 	// APRS beacon lifecycle. The ticker runs while a reflector is connected
 	// and aprsEnabled is true; stopAPRSCh signals it to exit.
@@ -104,9 +118,10 @@ func Run(cfg *config.Config, version string) {
 		rxActive:    binding.NewBool(),
 		txActive:    binding.NewBool(),
 		linkState:   binding.NewString(),
-		lastHeard:   binding.NewString(),
 		aprsEnabled: binding.NewBool(),
 		radioInUse:  binding.NewBool(),
+		radioCheck:  binding.NewString(),
+		linkActive:  binding.NewBool(),
 	}
 	a.fyneApp = app.NewWithID("org.refconnect.refconnect")
 
@@ -360,6 +375,8 @@ func (a *App) disconnect() {
 		a.rxActive.Set(false)           //nolint:errcheck
 		a.txActive.Set(false)           //nolint:errcheck
 	})
+	a.heard.endAll(true)
+	a.heard.endAll(false)
 	a.appendLog("Disconnected.")
 }
 
@@ -554,13 +571,15 @@ func (a *App) openRadio(portName string) {
 		go a.onRadioOpened(portName, a.cfg.Radio.Protocol)
 	}
 
-	if a.reflector != nil && a.reflector.State() == protocol.StateConnected {
-		a.startRouter()
-	}
+	// Route even without a reflector link (a Radio Check, or Connect before
+	// the link is up): the router drains the radio and runs Radio Check; it
+	// is restarted with the reflector once linked.
+	a.startRouter()
 }
 
 // closeRadio releases the serial port.
 func (a *App) closeRadio() {
+	a.radioCheckArmed.Store(false)
 	if a.rt != nil {
 		a.rt.Stop()
 		a.rt = nil
@@ -594,7 +613,8 @@ func (a *App) ptt(on bool) {
 	a.txActive.Set(on) //nolint:errcheck
 }
 
-// startRouter wires up the router between the open radio and reflector.
+// startRouter wires up the router between the open radio and the reflector,
+// or the radio alone when no reflector is linked (a.reflector nil).
 func (a *App) startRouter() {
 	if a.rt != nil {
 		a.rt.Stop()
@@ -609,6 +629,7 @@ func (a *App) startRouter() {
 		Repeater:               a.repeaterLink,
 		Protocol:               a.linkProtocol,
 		TXText:                 "RefConnect by KR4GCQ",
+		RadioCheck:             a.takeRadioCheck,
 		// With APRS enabled, transmissions carry the position as DPRS so the
 		// reflector dashboard shows a map pin, without a separate beacon
 		// transmission (which would appear twice in Last Heard).
@@ -627,6 +648,11 @@ func (a *App) startRouter() {
 		},
 	})
 	a.rt = rt
+	if a.reflector != nil {
+		a.heard.setLink(a.reflectorCall, a.reflectorModule)
+	} else {
+		a.heard.setLink("", 0)
+	}
 	rt.Start()
 
 	go func() {
@@ -653,6 +679,10 @@ func (a *App) startRouter() {
 				if !ok {
 					return
 				}
+				if evt.Check != router.CheckNone {
+					a.onRadioCheckEvent(evt)
+					continue
+				}
 				if evt.Err != nil {
 					a.appendLog("Router error: " + evt.Err.Error())
 					continue
@@ -662,7 +692,7 @@ func (a *App) startRouter() {
 				}
 				if evt.Header != nil {
 					who := evt.Header.MyCall
-					fyne.Do(func() { a.lastHeard.Set(who) }) //nolint:errcheck
+					a.heard.start(*evt.Header, evt.Direction == router.DirRX, time.Now())
 					dir := "RX"
 					if evt.Direction == router.DirTX {
 						dir = "TX"
@@ -677,6 +707,7 @@ func (a *App) startRouter() {
 					}
 				}
 				if evt.Frame != nil {
+					a.heard.frame(*evt.Frame, evt.Direction == router.DirRX)
 					if evt.Direction == router.DirRX {
 						setRX(true)
 						rxTimer.Reset(rxTimeoutDur)
@@ -694,6 +725,7 @@ func (a *App) startRouter() {
 			case <-rxTimer.C:
 				log.Printf("ui: RX audio stopped — clearing indicator")
 				setRX(false)
+				a.heard.endAll(true)
 			}
 		}
 	}()
