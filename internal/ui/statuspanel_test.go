@@ -65,7 +65,7 @@ func TestStatusPanelShowsLastHeard(t *testing.T) {
 				call = table.rows[0].Callsign
 			}
 		})
-		return n == 1 && call == "VK5ACX/ID51"
+		return n == 1 && call == "VK5ACX"
 	})
 }
 

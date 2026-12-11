@@ -13,10 +13,13 @@ import (
 // more.
 const heardKeep = 50
 
+// heardCallLen is how many characters of a callsign the list shows; the
+// rest (e.g. a module letter) and the MyCall suffix are left off.
+const heardCallLen = 6
+
 // heardEntry is one station in the Last Heard list.
 type heardEntry struct {
 	call     string // MyCall, trimmed
-	suffix   string // MyCall suffix (e.g. "ID51"), trimmed
 	target   string // reflector or repeater and module it went to (heardTarget)
 	net      bool   // heard from the network (reflector), not our own radio
 	streamID uint16 // network stream ID; 0 for our radio
@@ -88,7 +91,6 @@ func (l *heardList) start(h dstar.DVHeader, net bool, now time.Time) {
 	}
 	e := heardEntry{
 		call:     call,
-		suffix:   strings.TrimSpace(h.MyCallSuffix),
 		target:   target,
 		net:      net,
 		streamID: h.StreamID,
@@ -185,8 +187,8 @@ func (l *heardList) rows() []heardRow {
 			Net:      e.net,
 			Active:   e.active,
 		}
-		if e.suffix != "" {
-			r.Callsign += "/" + e.suffix
+		if c := []rune(r.Callsign); len(c) > heardCallLen {
+			r.Callsign = strings.TrimSpace(string(c[:heardCallLen]))
 		}
 		rows[i] = r
 	}

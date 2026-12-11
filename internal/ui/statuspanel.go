@@ -179,7 +179,7 @@ func (r *activityLightRenderer) Destroy() {}
 // short with an ellipsis.
 var heardColumns = [4]struct{ title, sample string }{
 	{"Time", "88:88:88"},
-	{"Callsign", "KR4GCQ/ID51"},
+	{"Callsign", "WW8WWW"}, // heardCallLen of the widest characters
 	{"Message", ""},
 	{"Target", "REF001 C"},
 }

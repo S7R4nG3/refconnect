@@ -57,7 +57,7 @@ func TestHeardListRow(t *testing.T) {
 	l.start(dstar.DVHeader{MyCall: "VK5ACX  ", MyCallSuffix: "ID51", YourCall: "CQCQCQ  ",
 		RPT1: "VK5ACX B", RPT2: "REF001 C", StreamID: 7}, true, start)
 	r := l.rows()[0]
-	if r.Time != "14:03:22" || r.Callsign != "VK5ACX/ID51" || r.Target != "REF001 C" || !r.Net || !r.Active {
+	if r.Time != "14:03:22" || r.Callsign != "VK5ACX" || r.Target != "REF001 C" || !r.Net || !r.Active {
 		t.Fatalf("active row = %+v", r)
 	}
 	l.frame(dstar.DVFrame{StreamID: 7}, true)
@@ -215,5 +215,22 @@ func TestHeardListMessage(t *testing.T) {
 	sendText(&l, "RefConnect", 0, false, true)
 	if r := l.rows()[0]; r.Callsign != "KR4GCQ" || r.Message != "RefConnect" {
 		t.Fatalf("own transmission row %+v, want message RefConnect", r)
+	}
+}
+
+// The Callsign column shows a callsign's first heardCallLen characters, no
+// suffix.
+func TestHeardListCallsignTrimmed(t *testing.T) {
+	var l heardList
+	now := time.Now()
+	for i, c := range []struct{ mycall, suffix, want string }{
+		{"KR4GCQ  ", "705 ", "KR4GCQ"},
+		{"W4ABC  B", "", "W4ABC"},
+		{"VA3ABCDE", "ID51", "VA3ABC"},
+	} {
+		l.start(dstar.DVHeader{MyCall: c.mycall, MyCallSuffix: c.suffix, StreamID: uint16(i + 1)}, true, now)
+		if got := l.rows()[0].Callsign; got != c.want {
+			t.Errorf("MyCall %q / %q shown as %q, want %q", c.mycall, c.suffix, got, c.want)
+		}
 	}
 }
