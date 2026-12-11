@@ -1,3 +1,9 @@
+## v0.19.1 (2026-12-11)
+
+### Fix
+
+- **ui**: require click-and-hold to delete a profile
+
 ## v0.19.0 (2026-12-10)
 
 ### Feat
