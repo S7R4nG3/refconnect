@@ -1,3 +1,14 @@
+## v0.19.0 (2026-12-10)
+
+### Feat
+
+- **ui**: add Radio Check and a richer Last Heard list
+- **radio**: warn when a DV Gateway radio isn't answering polls
+
+### Fix
+
+- **ui**: keep Last Heard callsigns out of the Message column
+
 ## v0.18.0 (2026-12-01)
 
 ### Feat
