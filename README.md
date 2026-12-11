@@ -15,6 +15,7 @@ A D-STAR reflector client for macOS, Windows, and Linux that connects your D-STA
 - Link straight to a repeater's gateway (DPlus, DExtra or DCS) with the Reflector ⟷ Repeater switch
 - Supports ICOM (DV Gateway Terminal) and Kenwood (MMDVM) radio protocols
 - Automatic radio detection — recognises the Icom IC-705, ID-52 and ID-52 PLUS and the Kenwood TH-D75, picks the right port and protocol
+- Radio Check — hear how you sound: while disconnected, your next transmission plays back on your radio as soon as you unkey
 - Optional APRS — forwards the GPS position from your radio's transmissions to APRS-IS and the reflector (D-PRS)
 - Saved profiles with friendly names, sorting (saved order, A–Z, most recent) and last-used memory
 - Checks for new releases on launch
@@ -119,6 +120,10 @@ ui:
 
 The log panel shows timestamped activity including connections, heard callsigns, and errors.
 
+### Radio Check
+
+To hear how you sound, press **Radio Check** (right of **Enable APRS**) while you're disconnected, then key up and talk. RefConnect opens your radio, records the transmission, and plays it back on your radio as soon as you unkey, then closes the radio again. Nothing is sent to a reflector. Press the button again to cancel at any point; keying up during playback also stops it. Radio Check isn't available while you're connected to a reflector or repeater, and **Connect** waits until a check finishes.
+
 ### Linking to a repeater
 
 Flip the switch at the top of the Connect panel to **Repeater** to link to a repeater's gateway instead of a reflector. Enter the repeater's callsign in the **Repeater** field, its gateway address in **Host**, pick the **Module**, and choose the **Protocol** (DPlus by default, or DExtra / DCS). The switch is locked while you're connected — disconnect first to change modes.
@@ -127,8 +132,8 @@ Flip the switch at the top of the Connect panel to **Repeater** to link to a rep
 
 The Connect panel keeps a list of saved profiles you can switch between via the **Profile** dropdown. Reflector and repeater profiles are listed separately — the dropdown shows the ones for the current mode, and each mode remembers its own selection.
 
-- **Save profile** — captures the current fields and writes the entry into `config.yaml` under `reflectors`. The profile is keyed by a name derived from the form (e.g. `REF001 C` or `W4ABC B`); saving with the same name overwrites the existing entry, otherwise a new one is appended. You'll be asked for an optional friendly name, shown in the dropdown as e.g. `International (REF001 C)`.
-- **Delete profile** — removes the currently selected entry from the dropdown and from `config.yaml`.
+- **Save profile** (floppy-disk icon beside the Profile dropdown) — captures the current fields and writes the entry into `config.yaml` under `reflectors`. The profile is keyed by a name derived from the form (e.g. `REF001 C` or `W4ABC B`); saving with the same name overwrites the existing entry, otherwise a new one is appended. You'll be asked for an optional friendly name, shown in the dropdown as e.g. `International (REF001 C)`.
+- **Delete profile** (trash-can icon beside the Profile dropdown) — removes the currently selected entry from the dropdown and from `config.yaml`.
 - **Sort** — the buttons at the top right of the panel order the dropdown by saved order, A–Z, or most recently connected.
 - **Last used** — the most recent profile you connected to is stored in `last_used_reflector` and pre-selected on next launch.
 

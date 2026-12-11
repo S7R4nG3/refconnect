@@ -7,10 +7,10 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-// buildLogPanel returns the scrollable log content (hidden by default) and a
-// small toggle button intended for placement in the window footer. Clicking
-// the button shows or hides the log content.
-func buildLogPanel(a *App) (content fyne.CanvasObject, toggleBtn *widget.Button) {
+// buildLogPanel puts the scrollable log (hidden by default) under body in a
+// newLogSplit, and returns the split with a small toggle button intended for
+// placement in the window footer. Clicking the button shows or hides the log.
+func buildLogPanel(a *App, body fyne.CanvasObject) (split *container.Split, toggleBtn *widget.Button) {
 	list := widget.NewListWithData(
 		a.logLines,
 		func() fyne.CanvasObject {
@@ -34,18 +34,64 @@ func buildLogPanel(a *App) (content fyne.CanvasObject, toggleBtn *widget.Button)
 	logContent.SetMinSize(fyne.NewSize(0, 200))
 	logContent.Hide()
 
-	const logHeight float32 = 200
-
+	split = newLogSplit(body, logContent)
+	var g logGrowth
 	btn := widget.NewButton("Logs", func() {
-		sz := a.win.Canvas().Size()
 		if logContent.Visible() {
 			logContent.Hide()
-			a.win.Resize(fyne.NewSize(sz.Width, sz.Height-logHeight))
+			split.Refresh() // re-lay out: the split skips hidden children
+			g.collapse(a.win)
 		} else {
 			logContent.Show()
-			a.win.Resize(fyne.NewSize(sz.Width, sz.Height+logHeight))
+			split.Refresh()
+			g.expand(a.win)
 		}
 	})
 
-	return logContent, btn
+	return split, btn
+}
+
+// newLogSplit stacks body above the log with a draggable divider between
+// them, so the log can be made taller (e.g. in a maximized window). The log
+// opens at its minimum height; the divider stays where the user left it
+// while the log is closed and reopened. While the log is hidden, body fills
+// the split and no divider shows.
+func newLogSplit(body, logContent fyne.CanvasObject) *container.Split {
+	s := container.NewVSplit(body, logContent)
+	s.Offset = 1 // as far down as the log's minimum height allows
+	return s
+}
+
+// logGrowth grows the window to make room for the log, and shrinks it back
+// when the log is closed. A window that already has room (e.g. maximized)
+// is left alone: growing a maximized window past the screen pushed the
+// footer, and the Logs button with it, off the bottom of the screen.
+type logGrowth struct {
+	grew  float32 // height added when the log opened; 0 if none
+	setTo float32 // window height after growing, to spot a later user resize
+}
+
+// expand runs after the log is shown.
+func (g *logGrowth) expand(win fyne.Window) {
+	sz := win.Canvas().Size()
+	need := win.Content().MinSize().Height
+	g.grew = 0
+	if sz.Height >= need {
+		return
+	}
+	g.grew, g.setTo = need-sz.Height, need
+	win.Resize(fyne.NewSize(sz.Width, need))
+}
+
+// collapse runs after the log is hidden. The window shrinks back only if it
+// grew for the log and hasn't been resized since (by the user, or by
+// maximizing it).
+func (g *logGrowth) collapse(win fyne.Window) {
+	grew := g.grew
+	g.grew = 0
+	sz := win.Canvas().Size()
+	if grew == 0 || sz.Height-g.setTo > 1 || g.setTo-sz.Height > 1 {
+		return
+	}
+	win.Resize(fyne.NewSize(sz.Width, sz.Height-grew))
 }

@@ -10,6 +10,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/data/binding"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -298,10 +299,13 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 	var selectedName func() string
 	var openProfile func() // loads the selected profile, else the list's first
 
-	// Each mode keeps its own ID, host and selected profile.
+	moduleSelect := widget.NewSelect(modules, nil)
+	moduleSelect.SetSelected("C")
+
+	// Each mode keeps its own ID, host, module and selected profile.
 	type modeFields struct {
-		id, host, profile string
-		hostManual        bool
+		id, host, module, profile string
+		hostManual                bool
 	}
 	saved := [2]modeFields{{id: "001"}} // [reflector, repeater]
 	modeIndex := func(repeater bool) int {
@@ -315,11 +319,14 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 		if repeater == repeaterMode {
 			return
 		}
-		saved[modeIndex(repeaterMode)] = modeFields{idEntry.Text, hostEntry.Text, selectedName(), hostManual}
+		saved[modeIndex(repeaterMode)] = modeFields{idEntry.Text, hostEntry.Text, moduleSelect.Selected, selectedName(), hostManual}
 		repeaterMode = repeater
 		next := saved[modeIndex(repeater)]
 		hostManual = true // keep the ID handler from rewriting the host
 		idEntry.SetText(next.id)
+		if next.module != "" {
+			moduleSelect.SetSelected(next.module)
+		}
 		hostManual = next.hostManual
 		if hostManual || repeater {
 			setHost(next.host)
@@ -336,9 +343,6 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 		showMode()
 	}
 	modeSwitch = newToggleSwitch(false, setMode)
-
-	moduleSelect := widget.NewSelect(modules, nil)
-	moduleSelect.SetSelected("C")
 
 	suffixOptions := make([]string, 27)
 	suffixOptions[0] = " " // empty/space — matches bare callsign registration
@@ -522,7 +526,7 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 		}
 	}
 
-	saveBtn := widget.NewButton("Save profile", func() {
+	saveBtn := newTipButton(theme.DocumentSaveIcon(), "Save profile", tips, func() {
 		e, ok := captureEntry()
 		if !ok {
 			if repeaterMode {
@@ -560,7 +564,7 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 		nameEntry.TypedShortcut(&fyne.ShortcutSelectAll{})
 	})
 
-	deleteBtn := widget.NewButton("Delete profile", func() {
+	deleteBtn := newTipButton(theme.DeleteIcon(), "Delete profile", tips, func() {
 		name := selectedName()
 		if name == "" {
 			return
@@ -587,14 +591,29 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 	toggleBtn := widget.NewButton("Connect", nil)
 
 	// The mode switch is locked from Connect until Disconnect: the link's
-	// mode can't change under it.
+	// mode can't change under it. linkActive tracks the same span, during
+	// which Radio Check is unavailable.
 	lockMode := func(locked bool) {
 		if locked {
 			modeSwitch.Disable()
 		} else {
 			modeSwitch.Enable()
 		}
+		a.linkActive.Set(locked) //nolint:errcheck
 	}
+
+	// Connect waits while a Radio Check has the radio open (it is only
+	// offered while disconnected, so the button reads "Connect" then).
+	var heldByCheck bool
+	a.radioCheck.AddListener(binding.NewDataListener(func() {
+		if state, _ := a.radioCheck.Get(); state != checkIdle {
+			heldByCheck = true
+			toggleBtn.Disable()
+		} else if heldByCheck {
+			heldByCheck = false
+			toggleBtn.Enable()
+		}
+	}))
 
 	toggleBtn.OnTapped = func() {
 		if connected.Load() {
@@ -673,7 +692,8 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 	}
 
 	fields = container.NewGridWithColumns(2,
-		widget.NewLabel("Profile:"), profileSelect,
+		widget.NewLabel("Profile:"), container.NewBorder(nil, nil, nil,
+			container.NewHBox(saveBtn, deleteBtn), profileSelect),
 		typeLabel, typeSelect,
 		protoLabel, protoSelect,
 		idLabel, idEntry,
@@ -685,7 +705,6 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 	panel = container.NewVBox(
 		container.NewBorder(nil, nil, container.NewHBox(reflectorHeading, modeSwitch, repeaterHeading), sortBar),
 		fields,
-		container.NewGridWithColumns(2, saveBtn, deleteBtn),
 		toggleBtn,
 	)
 	return tips.wrap(panel)

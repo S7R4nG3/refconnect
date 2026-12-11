@@ -50,7 +50,7 @@ func TestParseEntryReflector(t *testing.T) {
 func connectPanelWidgets(t *testing.T, cfg *config.Config) (sw *toggleSwitch, selects []*widget.Select, entries []*widget.Entry) {
 	t.Helper()
 	test.NewTempApp(t)
-	a := &App{cfg: cfg, logLines: binding.NewStringList()}
+	a := &App{cfg: cfg, logLines: binding.NewStringList(), linkActive: binding.NewBool(), radioCheck: binding.NewString()}
 	panel := buildConnectPanel(a)
 	w := test.NewTempWindow(t, panel)
 	w.Resize(fyne.NewSize(560, 520))
@@ -210,25 +210,56 @@ func TestConnectPanelProfilesPerMode(t *testing.T) {
 	}
 }
 
+// Each mode keeps its own module: switching loads the mode's profile module,
+// and switching back restores the one left there, even if changed by hand.
+func TestConnectPanelModulePerMode(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cfg := config.Default()
+	cfg.Reflectors = []config.ReflectorEntry{
+		{Name: "REF001 C", Host: "ref001.dstargateway.org", Port: 20001, Module: "C", Protocol: "DPlus"},
+		{Name: "W4ABC B", Host: "10.0.0.5", Port: 20001, Module: "B", Protocol: "DPlus", RepeaterCall: "W4ABC"},
+	}
+	cfg.LastUsedReflector = "REF001 C"
+	sw, selects, _ := connectPanelWidgets(t, cfg)
+	var moduleSel *widget.Select
+	for _, s := range selects {
+		if len(s.Options) == 26 && s.Options[0] == "A" { // modules A–Z
+			moduleSel = s
+		}
+	}
+	if moduleSel == nil {
+		t.Fatal("no module select")
+	}
+	if moduleSel.Selected != "C" {
+		t.Fatalf("reflector start: module %q, want C", moduleSel.Selected)
+	}
+	test.Tap(sw)
+	if moduleSel.Selected != "B" {
+		t.Fatalf("repeater mode: module %q, want the profile's B", moduleSel.Selected)
+	}
+	test.Tap(sw)
+	if moduleSel.Selected != "C" {
+		t.Fatalf("back in reflector mode: module %q, want C", moduleSel.Selected)
+	}
+	moduleSel.SetSelected("D") // changed by hand
+	test.Tap(sw)
+	if moduleSel.Selected != "B" {
+		t.Errorf("repeater mode again: module %q, want B", moduleSel.Selected)
+	}
+	test.Tap(sw)
+	if moduleSel.Selected != "D" {
+		t.Errorf("reflector mode again: module %q, want the hand-picked D", moduleSel.Selected)
+	}
+}
+
 // saveDialog taps Save profile and returns the popup's name entry and buttons.
 func saveDialog(t *testing.T, w fyne.Window, panel fyne.CanvasObject) (name *widget.Entry, save, cancel *widget.Button) {
 	t.Helper()
-	var buttons func(fyne.CanvasObject, func(*widget.Button))
-	buttons = func(o fyne.CanvasObject, f func(*widget.Button)) {
-		if b, ok := o.(*widget.Button); ok {
-			f(b)
-		}
-		if c, ok := o.(*fyne.Container); ok {
-			for _, x := range c.Objects {
-				buttons(x, f)
-			}
-		}
-	}
-	buttons(panel, func(b *widget.Button) {
-		if b.Text == "Save profile" {
+	for _, o := range test.LaidOutObjects(panel) {
+		if b, ok := o.(*tipButton); ok && b.tip == "Save profile" {
 			test.Tap(b)
 		}
-	})
+	}
 	top := w.Canvas().Overlays().Top()
 	if top == nil {
 		t.Fatal("Save profile did not open a dialog")
@@ -256,7 +287,7 @@ func newTestPanel(t *testing.T, cfg *config.Config) (fyne.Window, fyne.CanvasObj
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	test.NewTempApp(t)
-	a := &App{cfg: cfg, logLines: binding.NewStringList()}
+	a := &App{cfg: cfg, logLines: binding.NewStringList(), linkActive: binding.NewBool(), radioCheck: binding.NewString()}
 	panel := buildConnectPanel(a)
 	a.win = test.NewTempWindow(t, panel)
 	a.win.Resize(fyne.NewSize(560, 520))
@@ -317,9 +348,13 @@ func TestConnectPanelSortButtons(t *testing.T) {
 			LastUsed: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
 	}
 	_, panel, profileSel := newTestPanel(t, cfg)
+	sortTips := map[string]bool{}
+	for _, ps := range profileSorts {
+		sortTips[ps.tip] = true
+	}
 	var buttons []*tipButton
 	for _, o := range test.LaidOutObjects(panel) {
-		if b, ok := o.(*tipButton); ok {
+		if b, ok := o.(*tipButton); ok && sortTips[b.tip] {
 			buttons = append(buttons, b)
 		}
 	}
@@ -358,7 +393,9 @@ func TestSortButtonTooltip(t *testing.T) {
 	for _, o := range test.LaidOutObjects(panel) {
 		switch v := o.(type) {
 		case *tipButton:
-			btn = v // the last one: right-most, nearest the edge
+			if v.tip == profileSorts[2].tip {
+				btn = v // the right-most sort button, nearest the edge
+			}
 		case *canvas.Text:
 			tip = v
 		}
@@ -418,5 +455,30 @@ func TestModeSwitchLocked(t *testing.T) {
 	test.Tap(sw)
 	if !sw.checked || selects[1].Visible() {
 		t.Error("re-enabled switch did not change the mode")
+	}
+}
+
+// Save and Delete profile are icon buttons beside the Profile dropdown.
+func TestProfileIconButtons(t *testing.T) {
+	_, panel, profileSel := newTestPanel(t, config.Default())
+	found := map[string]*tipButton{}
+	for _, o := range test.LaidOutObjects(panel) {
+		if b, ok := o.(*tipButton); ok {
+			found[b.tip] = b
+		}
+	}
+	for _, tip := range []string{"Save profile", "Delete profile"} {
+		b := found[tip]
+		if b == nil {
+			t.Fatalf("no %q button", tip)
+		}
+		if b.Text != "" || b.Icon == nil {
+			t.Errorf("%q button: text %q, icon %v; want icon only", tip, b.Text, b.Icon)
+		}
+		d := fyne.CurrentApp().Driver()
+		bp, sp := d.AbsolutePositionForObject(b), d.AbsolutePositionForObject(profileSel)
+		if bp.X <= sp.X+profileSel.Size().Width-1 || bp.Y > sp.Y+profileSel.Size().Height || bp.Y+b.Size().Height < sp.Y {
+			t.Errorf("%q button at %v, want on the dropdown's row (at %v size %v), to its right", tip, bp, sp, profileSel.Size())
+		}
 	}
 }
