@@ -7,6 +7,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/data/binding"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
@@ -462,12 +463,16 @@ func TestModeSwitchLocked(t *testing.T) {
 func TestProfileIconButtons(t *testing.T) {
 	_, panel, profileSel := newTestPanel(t, config.Default())
 	found := map[string]*tipButton{}
+	objs := map[string]fyne.CanvasObject{} // what is laid out: a holdButton wraps its tipButton
 	for _, o := range test.LaidOutObjects(panel) {
-		if b, ok := o.(*tipButton); ok {
-			found[b.tip] = b
+		switch b := o.(type) {
+		case *tipButton:
+			found[b.tip], objs[b.tip] = b, b
+		case *holdButton:
+			found[b.tip], objs[b.tip] = b.tipButton, b
 		}
 	}
-	for _, tip := range []string{"Save profile", "Delete profile"} {
+	for _, tip := range []string{"Save profile", "Delete profile (hold)"} {
 		b := found[tip]
 		if b == nil {
 			t.Fatalf("no %q button", tip)
@@ -476,9 +481,57 @@ func TestProfileIconButtons(t *testing.T) {
 			t.Errorf("%q button: text %q, icon %v; want icon only", tip, b.Text, b.Icon)
 		}
 		d := fyne.CurrentApp().Driver()
-		bp, sp := d.AbsolutePositionForObject(b), d.AbsolutePositionForObject(profileSel)
+		bp, sp := d.AbsolutePositionForObject(objs[tip]), d.AbsolutePositionForObject(profileSel)
 		if bp.X <= sp.X+profileSel.Size().Width-1 || bp.Y > sp.Y+profileSel.Size().Height || bp.Y+b.Size().Height < sp.Y {
 			t.Errorf("%q button at %v, want on the dropdown's row (at %v size %v), to its right", tip, bp, sp, profileSel.Size())
 		}
+	}
+}
+
+// Delete profile fires only when held: a click or an early release keeps the
+// profile (a click logs a hint), a full hold deletes it. The hold timer is
+// pushed out of reach and completed by hand, so the test needs no sleeps.
+func TestDeleteProfileNeedsHold(t *testing.T) {
+	holdDuration = time.Hour
+	t.Cleanup(func() { holdDuration = time.Second })
+	cfg := config.Default()
+	n := len(cfg.Reflectors)
+	_, panel, _ := newTestPanel(t, cfg)
+	var del *holdButton
+	for _, o := range test.LaidOutObjects(panel) {
+		if b, ok := o.(*holdButton); ok {
+			del = b
+		}
+	}
+	if del == nil {
+		t.Fatal("no hold button")
+	}
+	press := &desktop.MouseEvent{Button: desktop.MouseButtonPrimary}
+
+	test.Tap(del)
+	if len(cfg.Reflectors) != n {
+		t.Fatal("a click deleted the profile")
+	}
+
+	del.MouseDown(press)
+	gen := del.gen
+	if !del.fill.Visible() {
+		t.Error("no progress fill while held")
+	}
+	del.MouseUp(press)
+	del.complete(gen) // the released press's timer going off
+	if len(cfg.Reflectors) != n || del.fill.Visible() {
+		t.Fatalf("early release: %d profiles (want %d), fill visible %v", len(cfg.Reflectors), n, del.fill.Visible())
+	}
+
+	del.MouseDown(press)
+	del.complete(del.gen)
+	if len(cfg.Reflectors) != n-1 || del.fill.Visible() {
+		t.Fatalf("held: %d profiles (want %d), fill visible %v", len(cfg.Reflectors), n-1, del.fill.Visible())
+	}
+	del.MouseUp(press)
+	test.Tap(del) // the release's trailing tap is not a short tap
+	if len(cfg.Reflectors) != n-1 {
+		t.Errorf("trailing tap changed profiles: %d", len(cfg.Reflectors))
 	}
 }

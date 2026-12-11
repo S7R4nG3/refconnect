@@ -564,7 +564,9 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 		nameEntry.TypedShortcut(&fyne.ShortcutSelectAll{})
 	})
 
-	deleteBtn := newTipButton(theme.DeleteIcon(), "Delete profile", tips, func() {
+	// Delete fires only on a press held for holdDuration, so a stray click
+	// next to Save can't remove a profile.
+	_, deleteBtn := newHoldButton(theme.DeleteIcon(), "Delete profile (hold)", tips, func() {
 		name := selectedName()
 		if name == "" {
 			return
@@ -585,6 +587,10 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 		}
 		refreshProfiles("")
 		a.appendLog("Profile deleted: " + label)
+	}, func() {
+		if selectedName() != "" {
+			a.appendLog("Hold the delete button to delete a profile")
+		}
 	})
 
 	var connected atomic.Bool
