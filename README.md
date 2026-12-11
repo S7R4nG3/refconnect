@@ -14,9 +14,12 @@ A D-STAR reflector client for macOS, Windows, and Linux that connects your D-STA
 - Connect to REF/XRF/XLX/DCS reflectors via the DPlus, DExtra and DCS protocols
 - Link straight to a repeater's gateway (DPlus, DExtra or DCS) with the Reflector ⟷ Repeater switch
 - Supports ICOM (DV Gateway Terminal) and Kenwood (MMDVM) radio protocols
-- Automatic radio detection — recognises the Icom IC-705, ID-52 and ID-52 PLUS and the Kenwood TH-D75, picks the right port and protocol
+- Automatic radio detection — recognises the Icom IC-705, ID-52 and ID-52 PLUS and the Kenwood TH-D75 (USB, or Bluetooth on Linux and Windows), picks the right port and protocol, and probes unidentified ports for an Icom radio (e.g. an IC-9700 on its DATA jack via a USB-serial cable)
+- Warns when the radio isn't answering (usually not in DV Gateway Terminal mode) and shows the menu steps to fix it
+- Last Heard list — time, callsign, the station's slow-data text message and target, with RX/TX lights for live activity
+- Only the linked module's traffic reaches your radio — other modules on the same reflector or repeater are filtered out
 - Radio Check — hear how you sound: while disconnected, your next transmission plays back on your radio as soon as you unkey
-- Optional APRS — forwards the GPS position from your radio's transmissions to APRS-IS and the reflector (D-PRS)
+- Optional APRS — forwards the GPS position from your radio's transmissions to APRS-IS and the reflector (D-PRS); with APRS off, your position stays off the air, even if the radio embeds GPS
 - Saved profiles with friendly names, sorting (saved order, A–Z, most recent) and last-used memory
 - Checks for new releases on launch
 - Dark, light, or system theme support
@@ -118,7 +121,13 @@ ui:
 4. **Click Connect** — The status panel will update once the link is established. The connected profile is remembered and reselected automatically on the next launch.
 5. **Transmit** — Key up on your radio! Welcome to D-STAR!
 
-The log panel shows timestamped activity including connections, heard callsigns, and errors.
+If the radio is found but doesn't answer, the hint under the port selector turns into a warning with the menu steps for your model — the usual cause is the radio not being in DV Gateway Terminal mode.
+
+### Last Heard
+
+The Status panel lists the last stations heard on your link, newest first: the time, callsign, the station's text message (from its radio's slow data) and the reflector or repeater module it went to. A station still transmitting is shown in bold — blue from the network, red for your own transmission — and the **RX** / **TX** lights beside the link state show live activity. Drag the divider between Status and Radio down to see more of the list.
+
+The **Logs** button in the footer opens a timestamped activity log with connections, heard callsigns, and errors.
 
 ### Radio Check
 
@@ -133,7 +142,7 @@ Flip the switch at the top of the Connect panel to **Repeater** to link to a rep
 The Connect panel keeps a list of saved profiles you can switch between via the **Profile** dropdown. Reflector and repeater profiles are listed separately — the dropdown shows the ones for the current mode, and each mode remembers its own selection.
 
 - **Save profile** (floppy-disk icon beside the Profile dropdown) — captures the current fields and writes the entry into `config.yaml` under `reflectors`. The profile is keyed by a name derived from the form (e.g. `REF001 C` or `W4ABC B`); saving with the same name overwrites the existing entry, otherwise a new one is appended. You'll be asked for an optional friendly name, shown in the dropdown as e.g. `International (REF001 C)`.
-- **Delete profile** (trash-can icon beside the Profile dropdown) — removes the currently selected entry from the dropdown and from `config.yaml`.
+- **Delete profile** (trash-can icon beside the Profile dropdown) — press and hold for a second (a red fill sweeps across the button) to remove the selected entry from the dropdown and from `config.yaml`. Releasing early or moving off the button cancels.
 - **Sort** — the buttons at the top right of the panel order the dropdown by saved order, A–Z, or most recently connected.
 - **Last used** — the most recent profile you connected to is stored in `last_used_reflector` and pre-selected on next launch.
 
