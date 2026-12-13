@@ -14,7 +14,6 @@ data class Form(
     val number: String = "001",
     val module: String = "C",
     val host: String = "ref001.dstargateway.org",
-    val port: String = "20001",
     // Repeater mode
     val repCall: String = "",
     val repModule: String = "B",
@@ -40,10 +39,13 @@ data class Form(
             c.name = "${c.targetCall} $module"
             c.protocol = fam.protocol
             c.host = host.trim()
-            c.port = port.trim().toIntOrNull() ?: fam.port
+            c.port = fam.port
         }
     }
 }
+
+/** The app's colour theme; System follows the phone's dark-mode setting. */
+enum class ThemeMode { System, Light, Dark }
 
 class Settings(context: Context) {
     private val prefs = context.getSharedPreferences("refconnect", Context.MODE_PRIVATE)
@@ -58,12 +60,18 @@ class Settings(context: Context) {
             number = prefs.getString("number", d.number)!!,
             module = prefs.getString("module", d.module)!!,
             host = prefs.getString("host", d.host)!!,
-            port = prefs.getString("port", d.port)!!,
             repCall = prefs.getString("rep_call", d.repCall)!!,
             repModule = prefs.getString("rep_module", d.repModule)!!,
             repHost = prefs.getString("rep_host", d.repHost)!!,
             repProtocol = prefs.getString("rep_protocol", d.repProtocol)!!,
         )
+    }
+
+    fun loadTheme(): ThemeMode =
+        ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme", null) } ?: ThemeMode.System
+
+    fun saveTheme(m: ThemeMode) {
+        prefs.edit().putString("theme", m.name).apply()
     }
 
     fun save(f: Form) {
@@ -75,7 +83,7 @@ class Settings(context: Context) {
             .putString("number", f.number)
             .putString("module", f.module)
             .putString("host", f.host)
-            .putString("port", f.port)
+            .remove("port") // no longer user-set; the family picks it
             .putString("rep_call", f.repCall)
             .putString("rep_module", f.repModule)
             .putString("rep_host", f.repHost)

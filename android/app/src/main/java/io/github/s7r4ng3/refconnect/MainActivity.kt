@@ -3,10 +3,12 @@ package io.github.s7r4ng3.refconnect
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,7 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,6 +59,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +79,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.s7r4ng3.refconnect.mobile.Mobile
 
+// enableEdgeToEdge's default navigation-bar scrims (for 3-button nav before API 29).
+private val LightScrim = AndroidColor.argb(0xe6, 0xFF, 0xFF, 0xFF)
+private val DarkScrim = AndroidColor.argb(0x80, 0x1b, 0x1b, 0x1b)
+
 /** Colours of a transmitting station: blue from the network, red for our TX (as on the desktop). */
 private val ColorRX = Color(0xFF2196F3)
 private val ColorTX = Color(0xFFE53935)
@@ -93,7 +100,24 @@ class MainActivity : ComponentActivity() {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         handleIntent(intent)
-        setContent { RefConnectTheme { RefConnectScreen(settings) } }
+        setContent {
+            var theme by remember { mutableStateOf(settings.loadTheme()) }
+            val dark = when (theme) {
+                ThemeMode.System -> isSystemInDarkTheme()
+                ThemeMode.Light -> false
+                ThemeMode.Dark -> true
+            }
+            // Status/navigation bar icons follow the app's theme, not the phone's.
+            LaunchedEffect(dark) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT) { dark },
+                    navigationBarStyle = SystemBarStyle.auto(LightScrim, DarkScrim) { dark },
+                )
+            }
+            RefConnectTheme(dark) {
+                RefConnectScreen(settings, theme) { theme = it; settings.saveTheme(it) }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -113,8 +137,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun RefConnectTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+private fun RefConnectTheme(dark: Boolean, content: @Composable () -> Unit) {
     val ctx = LocalContext.current
     val scheme = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
@@ -125,7 +148,7 @@ private fun RefConnectTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun RefConnectScreen(settings: Settings) {
+private fun RefConnectScreen(settings: Settings, theme: ThemeMode, onTheme: (ThemeMode) -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Scaffold(
         bottomBar = {
@@ -140,7 +163,7 @@ private fun RefConnectScreen(settings: Settings) {
                 )
                 NavigationBarItem(
                     selected = tab == 2, onClick = { tab = 2 },
-                    icon = { Icon(Icons.Default.Info, null) }, label = { Text("About") },
+                    icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") },
                 )
             }
         },
@@ -149,7 +172,7 @@ private fun RefConnectScreen(settings: Settings) {
             when (tab) {
                 0 -> LinkTab(settings)
                 1 -> LogTab()
-                else -> AboutTab()
+                else -> SettingsTab(theme, onTheme)
             }
         }
     }
@@ -171,11 +194,17 @@ private fun LinkTab(settings: Settings) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item { StatusCard() }
-        item { StationCard(form, enabled = !active, update) }
-        item { TargetCard(form, enabled = !active, update) }
-        item { RadioCard(ports, port, enabled = !active) { portKey = it.key } }
-        item {
+        item(key = "status") { StatusCard() }
+        // The form is fixed for the life of a link (the status card names the
+        // target), so hide it while one is up.
+        if (!active) {
+            item(key = "target") { Box(Modifier.animateItem()) { TargetCard(form, enabled = true, update) } }
+            item(key = "station") { Box(Modifier.animateItem()) { StationCard(form, enabled = true, update) } }
+            item(key = "radio") {
+                Box(Modifier.animateItem()) { RadioCard(ports, port, enabled = true) { portKey = it.key } }
+            }
+        }
+        item(key = "button") {
             if (active) {
                 Button(
                     onClick = { Core.disconnect() },
@@ -188,9 +217,9 @@ private fun LinkTab(settings: Settings) {
                 }
             }
         }
-        item { Text("Last Heard", style = MaterialTheme.typography.titleMedium) }
+        item(key = "heard-title") { Text("Last Heard", style = MaterialTheme.typography.titleMedium) }
         if (heard.isEmpty()) {
-            item { Text("Nobody heard yet.", style = MaterialTheme.typography.bodyMedium) }
+            item(key = "heard-empty") { Text("Nobody heard yet.", style = MaterialTheme.typography.bodyMedium) }
         }
         items(heard, key = { it.call }) { HeardItem(it) }
     }
@@ -298,7 +327,7 @@ private fun ReflectorFields(form: Form, enabled: Boolean, update: (Form) -> Unit
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Dropdown("Type", Reflectors.families.map { it.prefix }, form.family, { it }, enabled, Modifier.weight(1f)) {
             val fam = Reflectors.family(it)
-            update(form.copy(family = it, host = fam.defaultHost(form.number), port = fam.port.toString()))
+            update(form.copy(family = it, host = fam.defaultHost(form.number)))
         }
         OutlinedTextField(
             value = form.number,
@@ -316,26 +345,15 @@ private fun ReflectorFields(form: Form, enabled: Boolean, update: (Form) -> Unit
             update(form.copy(module = it))
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = form.host,
-            onValueChange = { update(form.copy(host = it.trim())) },
-            label = { Text("Host") },
-            singleLine = true,
-            enabled = enabled,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.weight(3f),
-        )
-        OutlinedTextField(
-            value = form.port,
-            onValueChange = { update(form.copy(port = it.filter(Char::isDigit).take(5))) },
-            label = { Text("Port") },
-            singleLine = true,
-            enabled = enabled,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.weight(1.4f),
-        )
-    }
+    OutlinedTextField(
+        value = form.host,
+        onValueChange = { update(form.copy(host = it.trim())) },
+        label = { Text("Host") },
+        singleLine = true,
+        enabled = enabled,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable

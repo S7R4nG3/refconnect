@@ -5,17 +5,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,38 +59,46 @@ private val notices = listOf(
     ),
 )
 
+/** The About page, opened from Settings; [onBack] returns there. */
 @Composable
-fun AboutTab() {
+fun AboutScreen(onBack: () -> Unit) {
     val uri = LocalUriHandler.current
-    LazyColumn(
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("RefConnect", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        "A D-STAR reflector client: it links your radio to D-STAR reflectors and " +
-                            "repeater gateways over the internet. Transmitting needs an amateur radio licence.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        "RefConnect is free software under the GNU General Public License v3.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    TextButton(onClick = { uri.openUri(SOURCE_URL) }) { Text("Source code on GitHub") }
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+            Spacer(Modifier.width(4.dp))
+            Text("About", style = MaterialTheme.typography.titleLarge)
+        }
+        LazyColumn(
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("RefConnect", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "A D-STAR reflector client: it links your radio to D-STAR reflectors and " +
+                                "repeater gateways over the internet. Transmitting needs an amateur radio licence.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "RefConnect is free software under the GNU General Public License v3.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        TextButton(onClick = { uri.openUri(SOURCE_URL) }) { Text("Source code on GitHub") }
+                    }
                 }
             }
+            item { LicenseCard(Notice("RefConnect", "GNU GPL v3", "gpl-3.0.txt")) }
+            item { Text("Open-source components", style = MaterialTheme.typography.titleMedium) }
+            items(notices) { LicenseCard(it) }
         }
-        item { LicenseCard(Notice("RefConnect", "GNU GPL v3", "gpl-3.0.txt")) }
-        item { Text("Open-source components", style = MaterialTheme.typography.titleMedium) }
-        items(notices) { LicenseCard(it) }
     }
 }
 

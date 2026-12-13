@@ -21,6 +21,8 @@ data class RadioPort(
     val isRadio: Boolean,
     /** "host:port" of `cmd/serialbridge`, for the debug bridge entry. */
     val bridge: String? = null,
+    /** The radio itself, for the status card: "Icom IC-705" (no port role). */
+    val radioName: String = label,
 ) {
     val key: String get() = bridge?.let { "bridge:$it" } ?: "${device?.deviceName}#$portIndex"
 }
@@ -66,14 +68,14 @@ object UsbRadios {
                 k != null && k.roles.isNotEmpty() -> {
                     val role = k.roles[i]
                     RadioPort(dev, i, "Icom ${k.model} · ${role ?: "port ${i + 1}"}",
-                        if (role == "DV data") 70 else 10, role == "DV data")
+                        if (role == "DV data") 70 else 10, role == "DV data", radioName = "Icom ${k.model}")
                 }
-                k != null -> RadioPort(dev, i, "Icom ${k.model}$suffix", 50, true)
-                dev.vendorId == ICOM_VID -> RadioPort(dev, i, "Icom radio$suffix", 30, true)
+                k != null -> RadioPort(dev, i, "Icom ${k.model}$suffix", 50, true, radioName = "Icom ${k.model}")
+                dev.vendorId == ICOM_VID -> RadioPort(dev, i, "Icom radio$suffix", 30, true, radioName = "Icom radio")
                 else -> {
                     val name = listOfNotNull(dev.manufacturerName, dev.productName)
                         .joinToString(" ").ifBlank { "USB serial %04X:%04X".format(dev.vendorId, dev.productId) }
-                    RadioPort(dev, i, "$name$suffix", 5, false)
+                    RadioPort(dev, i, "$name$suffix", 5, false, radioName = name)
                 }
             }
         }

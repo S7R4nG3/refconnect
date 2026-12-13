@@ -9,6 +9,8 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.s7r4ng3.refconnect.mobile.Engine
@@ -54,6 +56,14 @@ object Core : Listener {
     @Volatile
     private var session: RadioSession? = null
     private var pendingConnect: (() -> Unit)? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    // Whether this session's link has come up. The engine gives up if the
+    // first attempt fails; the session then ends so the form comes back.
+    @Volatile private var everLinked = false
+
+    // The open radio's name, shown in place of the engine's "Radio answering".
+    @Volatile private var radioName: String? = null
 
     private val _link = MutableStateFlow(LinkUi())
     private val _radio = MutableStateFlow(RadioUi())
@@ -119,6 +129,7 @@ object Core : Listener {
             return
         }
 
+        everLinked = false
         _active.value = true
         LinkService.start(app)
         if (port?.bridge != null) {
@@ -165,6 +176,7 @@ object Core : Listener {
             appendLog("Radio open error: ${e.message}")
             return false
         }
+        radioName = port.radioName // before the engine can report it answering
         try {
             engine.openRadio(s, port.label)
         } catch (e: Exception) {
@@ -243,10 +255,16 @@ object Core : Listener {
     override fun onLinkState(state: Int, text: String) {
         _link.value = LinkUi(state, text)
         if (_active.value) LinkService.update(app, text)
+        if (state == Mobile.LinkConnected) everLinked = true
+        if (state == Mobile.LinkError && !everLinked) {
+            // Never linked: end the session (the error stays on show).
+            main.post { if (_active.value && !everLinked) disconnect() }
+        }
     }
 
     override fun onRadioState(state: Int, text: String) {
-        _radio.value = RadioUi(state, text)
+        val name = radioName
+        _radio.value = RadioUi(state, if (state == Mobile.RadioAnswering && name != null) name else text)
     }
 
     override fun onActivity(rx: Boolean, tx: Boolean) {

@@ -77,7 +77,10 @@ class BridgeSession private constructor(
         fun port(): RadioPort? {
             val addr = BuildConfig.SERIAL_BRIDGE
             if (addr.isEmpty()) return null
-            return RadioPort(null, 0, "Serial bridge $addr", score = 1, isRadio = false, bridge = addr)
+            return RadioPort(
+                null, 0, "Serial bridge $addr", score = 1, isRadio = false, bridge = addr,
+                radioName = "Radio via serial bridge", // the bridge doesn't say which
+            )
         }
 
         /** Connects to the bridge at "host:port". Blocks: not on the main thread. */

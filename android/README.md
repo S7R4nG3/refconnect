@@ -66,7 +66,7 @@ Play takes a signed App Bundle (`.aab`) targeting API 36 or later. You sign it w
 
 **First upload.** In Play Console, create the app, then go to Testing → Internal testing → Testers, create an email list with your Google account, and copy the opt-in link. Under Releases → Create new release, accept Play App Signing, upload the `.aab`, and start the rollout. Open the opt-in link on your phone, accept, and install from the Play Store.
 
-The About tab lists the bundled open-source components; their licence texts are in `app/src/main/assets/licenses/`. Update both when a dependency is added (`go list -deps ./mobile`, `app/build.gradle.kts`).
+The About page (Settings > About RefConnect) lists the bundled open-source components; their licence texts are in `app/src/main/assets/licenses/`. Update both when a dependency is added (`go list -deps ./mobile`, `app/build.gradle.kts`).
 
 ## Using it
 
