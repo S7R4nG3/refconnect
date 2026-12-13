@@ -11,7 +11,7 @@ version: "${VERSION}"
 release: "1"
 section: comm
 priority: optional
-maintainer: Dave Streng (KR4GCQ)
+maintainer: Dave Streng (N4VR)
 description: |-
   D-STAR reflector client for macOS, Windows, and Linux.
   Connects a D-STAR radio to REF/XRF/XLX/DCS reflectors via serial port.

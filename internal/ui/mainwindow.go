@@ -45,11 +45,11 @@ func buildMainWindow(a *App) fyne.CanvasObject {
 		a.fyneApp.OpenURL(repoURL)
 	})
 
-	qrzURL := parseURL("https://www.qrz.com/db/KR4GCQ")
+	qrzURL := parseURL("https://www.qrz.com/db/N4VR")
 
 	centeredNotice := container.NewCenter(container.NewHBox(
 		widget.NewLabel("© 2026 Dave Streng"),
-		widget.NewHyperlink("KR4GCQ", qrzURL),
+		widget.NewHyperlink("N4VR", qrzURL),
 		ghBtn,
 	))
 
