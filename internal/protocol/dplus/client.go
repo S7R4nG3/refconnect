@@ -57,6 +57,12 @@ type Client struct {
 }
 
 // New returns a new DPlus client.
+// ErrModuleBusy is returned by Connect when the reflector answers the login
+// with BUSY: the module still holds a link for this callsign (an earlier
+// session that never unlinked) or is otherwise in use. Reflectors drop a
+// client that stops sending keepalives, so a later retry can succeed.
+var ErrModuleBusy = errors.New("dplus: module busy")
+
 func New() *Client {
 	return &Client{
 		hdrCh:   make(chan dstar.DVHeader, 16),
@@ -184,8 +190,7 @@ func (c *Client) Connect(cfg protocol.Config) error {
 	// "OKRW" = accepted read/write; "OKRO" = accepted read-only (sent by some
 	// repeater gateways); "BUSY" = module in use.
 	if buf[4] == 'B' && buf[5] == 'U' && buf[6] == 'S' && buf[7] == 'Y' {
-		return fail("module busy — reflector already linked; wait a moment and retry",
-			fmt.Errorf("dplus: module busy"))
+		return fail("module busy — reflector already linked; wait a moment and retry", ErrModuleBusy)
 	}
 	status := ""
 	if n >= 8 {

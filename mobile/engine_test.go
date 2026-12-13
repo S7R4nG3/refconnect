@@ -9,6 +9,7 @@ import (
 
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
+	"github.com/S7R4nG3/refconnect/internal/protocol/dplus"
 )
 
 // fakePort records what the engine writes to the radio.
@@ -101,15 +102,17 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// fakeReflector accepts any link and records the headers sent to it.
+// fakeReflector accepts any link (unless connectErr is set) and records the
+// headers sent to it.
 type fakeReflector struct {
-	mu    sync.Mutex
-	state protocol.LinkState
-	cfg   protocol.Config
-	hdrs  []dstar.DVHeader
-	evCh  chan protocol.Event
-	hdrCh chan dstar.DVHeader
-	frmCh chan dstar.DVFrame
+	mu         sync.Mutex
+	connectErr error
+	state      protocol.LinkState
+	cfg        protocol.Config
+	hdrs       []dstar.DVHeader
+	evCh       chan protocol.Event
+	hdrCh      chan dstar.DVHeader
+	frmCh      chan dstar.DVFrame
 }
 
 func newFakeReflector() *fakeReflector {
@@ -123,6 +126,10 @@ func newFakeReflector() *fakeReflector {
 func (f *fakeReflector) Connect(cfg protocol.Config) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.connectErr != nil {
+		f.state = protocol.StateError
+		return f.connectErr
+	}
 	f.cfg, f.state = cfg, protocol.StateConnected
 	return nil
 }
@@ -274,6 +281,94 @@ func TestLinkedTransmissionReachesReflectorAndHeard(t *testing.T) {
 		t.Fatalf("Connect after Disconnect: %v", err)
 	}
 	waitFor(t, "second link", func() bool { return len(refs) == 2 && refs[1].State() == protocol.StateConnected })
+}
+
+// busyReflectors makes newReflector return fakes whose first `busy` links
+// are answered BUSY, with a short retry wait; it returns the fakes made.
+func busyReflectors(t *testing.T, busy int) *[]*fakeReflector {
+	t.Helper()
+	var refs []*fakeReflector
+	var mu sync.Mutex
+	oldNew, oldWait := newReflector, busyRetryWait
+	newReflector = func(protocol.Protocol) protocol.Reflector {
+		mu.Lock()
+		defer mu.Unlock()
+		f := newFakeReflector()
+		if len(refs) < busy {
+			f.connectErr = dplus.ErrModuleBusy
+		}
+		refs = append(refs, f)
+		return f
+	}
+	busyRetryWait = 20 * time.Millisecond
+	t.Cleanup(func() { newReflector, busyRetryWait = oldNew, oldWait })
+	return &refs
+}
+
+func repeaterLink() *LinkConfig {
+	c := NewLinkConfig()
+	c.Protocol, c.Host, c.Port, c.Module = "DPlus", "w4abc.example.org", 20001, "b"
+	c.TargetCall, c.Repeater = "w4abc", true // a repeater link skips ircDDB
+	c.Callsign, c.Suffix = "kr4gcq", "d"
+	return c
+}
+
+func TestModuleBusyRetriesThenLinks(t *testing.T) {
+	refs := busyReflectors(t, 2)
+	l := &fakeListener{}
+	e := NewEngine(l)
+	defer e.Shutdown()
+	if err := e.Connect(repeaterLink()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "LinkConnected", func() bool {
+		return l.has(func(l *fakeListener) []int32 { return l.link }, LinkConnected)
+	})
+	if n := len(*refs); n != 3 {
+		t.Errorf("made %d reflector clients, want 3 (two BUSY, then linked)", n)
+	}
+	if l.has(func(l *fakeListener) []int32 { return l.link }, LinkError) {
+		t.Error("BUSY retries reported LinkError")
+	}
+}
+
+func TestModuleBusyGivesUp(t *testing.T) {
+	refs := busyReflectors(t, 1000)
+	l := &fakeListener{}
+	e := NewEngine(l)
+	defer e.Shutdown()
+	if err := e.Connect(repeaterLink()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "LinkError", func() bool {
+		return l.has(func(l *fakeListener) []int32 { return l.link }, LinkError)
+	})
+	if n := len(*refs); n != busyRetries+1 {
+		t.Errorf("made %d reflector clients, want %d", n, busyRetries+1)
+	}
+	if err := e.Connect(repeaterLink()); err != nil {
+		t.Errorf("Connect after giving up: %v", err)
+	}
+}
+
+func TestDisconnectDuringBusyWait(t *testing.T) {
+	refs := busyReflectors(t, 1000)
+	busyRetryWait = time.Hour
+	l := &fakeListener{}
+	e := NewEngine(l)
+	defer e.Shutdown()
+	if err := e.Connect(repeaterLink()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "first BUSY", func() bool { return len(*refs) == 1 && (*refs)[0].State() == protocol.StateError })
+	e.Disconnect()
+	waitFor(t, "LinkDisconnected", func() bool {
+		return l.has(func(l *fakeListener) []int32 { return l.link }, LinkDisconnected)
+	})
+	time.Sleep(200 * time.Millisecond) // the wait loop polls every 100ms
+	if n := len(*refs); n != 1 {
+		t.Errorf("made %d reflector clients after Disconnect, want 1", n)
+	}
 }
 
 func TestLinkConfigValidate(t *testing.T) {

@@ -159,6 +159,15 @@ func (c *LinkConfig) validate() (link, error) {
 	return l, nil
 }
 
+// A reflector that answers BUSY usually still holds our previous link (the
+// app was killed, or reconnected straight after unlinking) and drops it
+// once its keepalives stop, so Connect waits and tries again. Vars so tests
+// can shorten them.
+var (
+	busyRetryWait = 15 * time.Second
+	busyRetries   = 4
+)
+
 // newReflector returns the protocol client for p; a var so tests can link
 // to a fake reflector.
 var newReflector = func(p protocol.Protocol) protocol.Reflector {
@@ -340,7 +349,24 @@ func (e *Engine) Connect(c *LinkConfig) error {
 		if e.stale(gen) {
 			return
 		}
-		if err := ref.Connect(lk.cfg); err != nil {
+		err := ref.Connect(lk.cfg)
+		for attempt := 1; errors.Is(err, dplus.ErrModuleBusy) && attempt <= busyRetries; attempt++ {
+			if !e.waitBusy(gen, lk.name, attempt) {
+				return // Disconnect ran while waiting
+			}
+			// A fresh client: the failed one's event queue still holds
+			// its error, which would be reported once linked.
+			ref = newReflector(lk.proto)
+			e.mu.Lock()
+			if e.gen != gen {
+				e.mu.Unlock()
+				return
+			}
+			e.ref = ref
+			e.mu.Unlock()
+			err = ref.Connect(lk.cfg)
+		}
+		if err != nil {
 			e.mu.Lock()
 			current := e.gen == gen
 			if current {
@@ -427,6 +453,23 @@ func (e *Engine) Disconnect() {
 func (e *Engine) Shutdown() {
 	e.Disconnect()
 	e.CloseRadio()
+}
+
+// waitBusy reports a BUSY answer and waits busyRetryWait before retry
+// attempt (of busyRetries). It returns false if Disconnect ran meanwhile.
+// The link stays Connecting throughout, so the app keeps the session.
+func (e *Engine) waitBusy(gen uint64, name string, attempt int) bool {
+	secs := int(busyRetryWait.Round(time.Second) / time.Second)
+	e.logf("%s module busy — the reflector may still hold an earlier link. Retrying in %ds (%d of %d)…", name, secs, attempt, busyRetries)
+	e.l.OnLinkState(LinkConnecting, fmt.Sprintf("%s busy — retrying in %ds (%d of %d)…", name, secs, attempt, busyRetries))
+	deadline := time.Now().Add(busyRetryWait)
+	for time.Now().Before(deadline) {
+		if e.stale(gen) {
+			return false
+		}
+		time.Sleep(min(100*time.Millisecond, time.Until(deadline)))
+	}
+	return !e.stale(gen)
 }
 
 func (e *Engine) stale(gen uint64) bool {
