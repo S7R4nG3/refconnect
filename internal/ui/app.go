@@ -628,7 +628,7 @@ func (a *App) startRouter() {
 		ReflectorCall:          a.reflectorCall,
 		Repeater:               a.repeaterLink,
 		Protocol:               a.linkProtocol,
-		TXText:                 "RefConnect by KR4GCQ",
+		TXText:                 "RefConnect by N4VR",
 		RadioCheck:             a.takeRadioCheck,
 		// With APRS enabled, transmissions carry the position as DPRS so the
 		// reflector dashboard shows a map pin, without a separate beacon
@@ -698,7 +698,7 @@ func (a *App) startRouter() {
 						dir = "TX"
 						// On a repeater link the repeater's gateway announces.
 						if a.irc != nil && !a.repeaterLink {
-							a.irc.AnnounceUser(*evt.Header, "RefConnect by KR4GCQ")
+							a.irc.AnnounceUser(*evt.Header, "RefConnect by N4VR")
 						}
 					}
 					a.appendLog(fmt.Sprintf("%s header: %s → %s", dir, who, evt.Header.YourCall))

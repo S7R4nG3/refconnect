@@ -152,6 +152,6 @@ Because profiles live in `config.yaml`, you can migrate them between devices by 
 
 See [LICENSE](LICENSE).
 
-©️ 2026 Dave Streng (KR4GCQ)
+©️ 2026 Dave Streng (N4VR)
 
 This project is supported by me alone... Feel free to [Donate](https://www.paypal.com/donate/?hosted_button_id=J3YVE7V6F8NN2) if you're feeling generous! :)
