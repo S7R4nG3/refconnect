@@ -1,0 +1,573 @@
+// Package mobile is the RefConnect core for the Android app, bound to
+// Kotlin with `gomobile bind` (see android/README.md). It links a radio,
+// whose USB serial port the app opens and passes in as a SerialPort, to a
+// reflector or repeater gateway, reusing the desktop app's protocol
+// clients, router and Last Heard list.
+//
+// Only gomobile-friendly types cross the API: strings, bools, int32,
+// []byte, and the Listener and SerialPort interfaces implemented in Kotlin.
+// Listener methods are called on Go goroutines and must not block.
+package mobile
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/S7R4nG3/refconnect/internal/config"
+	"github.com/S7R4nG3/refconnect/internal/heard"
+	"github.com/S7R4nG3/refconnect/internal/ircddb"
+	"github.com/S7R4nG3/refconnect/internal/protocol"
+	"github.com/S7R4nG3/refconnect/internal/protocol/dcs"
+	"github.com/S7R4nG3/refconnect/internal/protocol/dextra"
+	"github.com/S7R4nG3/refconnect/internal/protocol/dplus"
+	"github.com/S7R4nG3/refconnect/internal/protocol/xlx"
+	"github.com/S7R4nG3/refconnect/internal/radio"
+	"github.com/S7R4nG3/refconnect/internal/router"
+)
+
+// Link states passed to Listener.OnLinkState.
+const (
+	LinkDisconnected int32 = 0
+	LinkConnecting   int32 = 1
+	LinkConnected    int32 = 2
+	LinkError        int32 = 3
+)
+
+// Radio states passed to Listener.OnRadioState.
+const (
+	RadioClosed    int32 = 0
+	RadioOpen      int32 = 1 // open, no reply from the radio yet
+	RadioAnswering int32 = 2 // the radio is answering polls
+	RadioSilent    int32 = 3 // no reply for 5 s: not in DV Gateway Terminal mode?
+)
+
+// txText is the slow-data text message sent with each transmission, as on
+// the desktop app.
+const txText = "RefConnect by KR4GCQ"
+
+// rxTimeout clears the RX indicator when reflector voice stops without an
+// end-of-stream frame.
+const rxTimeout = 1500 * time.Millisecond
+
+// Listener receives the engine's state changes. Implemented in Kotlin.
+type Listener interface {
+	// OnLog is an activity log line (no timestamp).
+	OnLog(line string)
+	// OnLinkState reports the reflector link state (Link*) with a description.
+	OnLinkState(state int32, text string)
+	// OnRadioState reports the radio state (Radio*) with a description.
+	OnRadioState(state int32, text string)
+	// OnActivity reports whether voice is arriving from the reflector (rx)
+	// and whether the radio is transmitting (tx).
+	OnActivity(rx, tx bool)
+	// OnHeard passes the Last Heard list, newest first, as a JSON array of
+	// {"time","call","target","message","net","active"} objects.
+	OnHeard(rowsJSON string)
+}
+
+// LinkConfig describes the reflector or repeater gateway to link to. Make
+// one with NewLinkConfig and set its fields from Kotlin.
+type LinkConfig struct {
+	// Name is shown in the log and status, e.g. "REF001 C".
+	Name string
+	// Protocol is "DPlus", "DExtra", "XLX" or "DCS".
+	Protocol string
+	Host     string
+	Port     int32
+	// Module is the module letter, "A"–"Z".
+	Module string
+	// TargetCall is the reflector or repeater callsign without module,
+	// e.g. "REF001" or "W4ABC".
+	TargetCall string
+	// Repeater links to a repeater's gateway instead of a reflector.
+	Repeater bool
+	// Callsign and Suffix make the station's gateway callsign, e.g.
+	// "KR4GCQ" + "D" = "KR4GCQ D".
+	Callsign string
+	Suffix   string
+}
+
+// NewLinkConfig returns an empty LinkConfig.
+func NewLinkConfig() *LinkConfig { return &LinkConfig{} }
+
+// link is a validated LinkConfig.
+type link struct {
+	name     string
+	proto    protocol.Protocol
+	cfg      protocol.Config
+	call     string // reflector or repeater callsign, upper case, no module
+	module   byte
+	repeater bool
+}
+
+// Check reports what is wrong with the settings, so the app can refuse
+// Connect before opening the radio. Connect checks them again.
+func (c *LinkConfig) Check() error {
+	_, err := c.validate()
+	return err
+}
+
+func (c *LinkConfig) validate() (link, error) {
+	l := link{
+		name:     strings.TrimSpace(c.Name),
+		proto:    protocol.Protocol(c.Protocol),
+		call:     strings.ToUpper(strings.TrimSpace(c.TargetCall)),
+		repeater: c.Repeater,
+	}
+	switch l.proto {
+	case protocol.ProtoDPlus, protocol.ProtoDExtra, protocol.ProtoXLX, protocol.ProtoDCS:
+	default:
+		return l, fmt.Errorf("unknown protocol %q", c.Protocol)
+	}
+	host := strings.TrimSpace(c.Host)
+	if host == "" {
+		return l, errors.New("host is required")
+	}
+	if c.Port <= 0 || c.Port > 65535 {
+		return l, fmt.Errorf("port %d is out of range", c.Port)
+	}
+	mod := strings.ToUpper(strings.TrimSpace(c.Module))
+	if len(mod) != 1 || mod[0] < 'A' || mod[0] > 'Z' {
+		return l, fmt.Errorf("module %q must be a letter A–Z", c.Module)
+	}
+	l.module = mod[0]
+	if l.call == "" || len(l.call) > 7 || strings.Contains(l.call, " ") {
+		return l, fmt.Errorf("reflector/repeater callsign %q is invalid", c.TargetCall)
+	}
+	call := strings.TrimSpace(c.Callsign)
+	if call == "" || strings.EqualFold(call, "N0CALL") {
+		return l, errors.New("set your callsign first")
+	}
+	if l.name == "" {
+		l.name = l.call + " " + mod
+	}
+	l.cfg = protocol.Config{
+		Host:     host,
+		Port:     uint16(c.Port),
+		Module:   l.module,
+		MyCall:   config.GatewayCall(call, c.Suffix),
+		Protocol: l.proto,
+	}
+	if l.repeater {
+		l.cfg.TargetCall = l.call
+	}
+	return l, nil
+}
+
+// newReflector returns the protocol client for p; a var so tests can link
+// to a fake reflector.
+var newReflector = func(p protocol.Protocol) protocol.Reflector {
+	switch p {
+	case protocol.ProtoDExtra:
+		return dextra.New()
+	case protocol.ProtoDPlus:
+		return dplus.New()
+	case protocol.ProtoXLX:
+		return xlx.New()
+	case protocol.ProtoDCS:
+		return dcs.New()
+	}
+	return nil
+}
+
+// Engine links one radio to one reflector. Its methods are safe to call
+// from any thread.
+type Engine struct {
+	l Listener
+
+	mu     sync.Mutex
+	radio  *radio.SerialRadio // nil when closed
+	stream *portStream
+	ref    protocol.Reflector // nil when not linking or linked
+	linked bool               // ref finished connecting
+	link   link
+	irc    *ircddb.Client
+	ircEnd chan struct{} // closed when irc stops; ends its event forwarder
+	rt     *router.Router
+	gen    uint64 // bumped by Connect and Disconnect, to spot stale goroutines
+
+	heard heard.List
+}
+
+// NewEngine returns an Engine reporting to l.
+func NewEngine(l Listener) *Engine {
+	e := &Engine{l: l}
+	e.heard.OnChange = e.sendHeard
+	return e
+}
+
+func (e *Engine) logf(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	log.Print("mobile: " + msg)
+	e.l.OnLog(msg)
+}
+
+// OpenRadio starts the DV Gateway Terminal protocol on an open serial
+// port; name is shown in the log. Feed the bytes read from the port to
+// Feed, and call PortGone if it fails or the radio is unplugged.
+func (e *Engine) OpenRadio(p SerialPort, name string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.radio != nil {
+		return errors.New("radio is already open")
+	}
+	s := newPortStream(p)
+	r := radio.NewSerialRadio()
+	r.OnResponding = func(ok bool) {
+		if ok {
+			e.l.OnRadioState(RadioAnswering, "Radio answering")
+		} else {
+			e.l.OnRadioState(RadioSilent, "No reply from the radio — is it in DV Gateway Terminal mode?")
+			e.logf("No reply from the radio for 5 s. On the IC-705: MENU > 2 > DV GW > Gateway Select = External Gateway (USB (B)), then MENU > 2 > DV GW > <<Terminal Mode>>.")
+		}
+	}
+	// OpenStream writes the init flush, so feed must already be possible:
+	// the pipe accepts writes as soon as readLoop starts reading.
+	if err := r.OpenStream(s, radio.Config{Port: name}); err != nil {
+		s.Close() //nolint:errcheck
+		return err
+	}
+	e.radio, e.stream = r, s
+	e.l.OnRadioState(RadioOpen, "Radio open on "+name)
+	e.logf("Radio opened on %s", name)
+	e.startRouterLocked()
+	return nil
+}
+
+// Feed passes bytes read from the serial port to the radio. It blocks
+// until they are taken, and is a no-op when the radio is closed.
+func (e *Engine) Feed(data []byte) {
+	e.mu.Lock()
+	s := e.stream
+	e.mu.Unlock()
+	if s != nil {
+		s.feed(data) //nolint:errcheck // closed: the radio is going away
+	}
+}
+
+// PortGone reports that the serial port failed or the radio was
+// unplugged, and closes the radio.
+func (e *Engine) PortGone() {
+	e.mu.Lock()
+	s := e.stream
+	e.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.gone()
+	e.logf("Radio disconnected.")
+	e.CloseRadio()
+}
+
+// CloseRadio stops routing and closes the radio and its port.
+func (e *Engine) CloseRadio() {
+	e.mu.Lock()
+	if e.radio == nil {
+		e.mu.Unlock()
+		return
+	}
+	if e.rt != nil {
+		e.rt.Stop()
+		e.rt = nil
+	}
+	r := e.radio
+	e.radio, e.stream = nil, nil
+	e.mu.Unlock()
+
+	r.Close() //nolint:errcheck
+	e.heard.EndAll(false)
+	e.l.OnActivity(false, false)
+	e.l.OnRadioState(RadioClosed, "Radio closed")
+	e.logf("Radio closed.")
+}
+
+// Connect starts linking to a reflector or repeater gateway and returns at
+// once; progress is reported through OnLinkState. It fails if the config is
+// invalid or a link is already up or in progress.
+func (e *Engine) Connect(c *LinkConfig) error {
+	if c == nil {
+		return errors.New("no link config")
+	}
+	lk, err := c.validate()
+	if err != nil {
+		return err
+	}
+
+	e.mu.Lock()
+	if e.ref != nil {
+		e.mu.Unlock()
+		return errors.New("already linked; disconnect first")
+	}
+	e.gen++
+	gen := e.gen
+	ref := newReflector(lk.proto)
+	e.ref, e.linked, e.link = ref, false, lk
+
+	// ircDDB registration is what makes the callsign show as heard on
+	// reflector dashboards. On a repeater link the repeater's gateway does
+	// it instead.
+	var irc *ircddb.Client
+	if !lk.repeater {
+		irc = ircddb.New(lk.cfg.MyCall)
+		end := make(chan struct{})
+		e.irc, e.ircEnd = irc, end
+		irc.Start()
+		go func() { // irc never closes Events
+			for {
+				select {
+				case evt := <-irc.Events():
+					e.logf("ircDDB: %s", evt.Message)
+				case <-end:
+					return
+				}
+			}
+		}()
+	}
+	e.mu.Unlock()
+
+	e.logf("Connecting to %s (%s:%d module %c) via %s…", lk.name, lk.cfg.Host, lk.cfg.Port, lk.module, lk.proto)
+	e.l.OnLinkState(LinkConnecting, "Connecting to "+lk.name+"…")
+
+	go func() {
+		if irc != nil && !irc.WaitRegistered(30*time.Second) {
+			log.Printf("mobile: ircDDB did not register within 30s, proceeding anyway")
+		}
+		if e.stale(gen) {
+			return
+		}
+		if err := ref.Connect(lk.cfg); err != nil {
+			e.mu.Lock()
+			current := e.gen == gen
+			if current {
+				e.ref = nil
+				e.stopIRCLocked()
+			}
+			e.mu.Unlock()
+			if current {
+				e.logf("Connect failed: %v", err)
+				e.l.OnLinkState(LinkError, "Error: "+err.Error())
+			}
+			return
+		}
+
+		e.mu.Lock()
+		if e.gen != gen { // Disconnect ran while connecting
+			e.mu.Unlock()
+			ref.Disconnect() //nolint:errcheck
+			return
+		}
+		e.linked = true
+		if e.radio != nil {
+			e.startRouterLocked()
+		}
+		e.mu.Unlock()
+
+		e.logf("Linked to %s", lk.name)
+		e.l.OnLinkState(LinkConnected, "Connected — "+lk.name)
+
+		// The client queued its own Connecting/Connected events during
+		// Connect; the two lines above already reported those, so skip
+		// them. Later events (link lost, traffic resumed) go through.
+		handshake := true
+		for evt := range ref.Events() {
+			if e.stale(gen) {
+				continue // drain until Disconnect closes the channel
+			}
+			if handshake {
+				if evt.State == protocol.StateConnecting {
+					continue
+				}
+				handshake = false
+				if evt.State == protocol.StateConnected {
+					continue
+				}
+			}
+			e.logf("%s", evt.Message)
+			e.l.OnLinkState(linkState(evt.State), evt.Message)
+		}
+	}()
+	return nil
+}
+
+// Disconnect unlinks from the reflector. The radio stays open.
+func (e *Engine) Disconnect() {
+	e.mu.Lock()
+	ref := e.ref
+	if ref == nil {
+		e.mu.Unlock()
+		return
+	}
+	e.gen++
+	e.ref, e.linked = nil, false
+	if e.rt != nil {
+		e.rt.Stop()
+		e.rt = nil
+	}
+	e.stopIRCLocked()
+	if e.radio != nil {
+		e.startRouterLocked() // keep draining the radio, unlinked
+	}
+	e.mu.Unlock()
+
+	if err := ref.Disconnect(); err != nil {
+		e.logf("Disconnect error: %v", err)
+	}
+	e.heard.EndAll(true)
+	e.l.OnActivity(false, false)
+	e.l.OnLinkState(LinkDisconnected, "Disconnected")
+	e.logf("Disconnected.")
+}
+
+// Shutdown disconnects and closes the radio.
+func (e *Engine) Shutdown() {
+	e.Disconnect()
+	e.CloseRadio()
+}
+
+func (e *Engine) stale(gen uint64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.gen != gen
+}
+
+func (e *Engine) stopIRCLocked() {
+	if e.irc != nil {
+		e.irc.Stop()
+		close(e.ircEnd)
+		e.irc, e.ircEnd = nil, nil
+	}
+}
+
+func linkState(s protocol.LinkState) int32 {
+	switch s {
+	case protocol.StateConnecting:
+		return LinkConnecting
+	case protocol.StateConnected:
+		return LinkConnected
+	case protocol.StateError:
+		return LinkError
+	}
+	return LinkDisconnected
+}
+
+// startRouterLocked (re)starts the router between the open radio and the
+// reflector, or the radio alone while unlinked (its transmissions are then
+// dropped). e.mu must be held.
+func (e *Engine) startRouterLocked() {
+	if e.rt != nil {
+		e.rt.Stop()
+	}
+	var ref protocol.Reflector
+	cfg := router.Config{
+		DropTXWhenDisconnected: true,
+		TXText:                 txText,
+		// No APRS on Android yet: keep the radio's own GPS off the air,
+		// as the desktop app does with APRS disabled.
+		HidePosition: func() bool { return true },
+	}
+	if e.linked {
+		ref = e.ref
+		cfg.MyCall = e.link.cfg.MyCall
+		cfg.ReflectorModule = e.link.module
+		cfg.ReflectorCall = e.link.call
+		cfg.Repeater = e.link.repeater
+		cfg.Protocol = e.link.proto
+		e.heard.SetLink(e.link.call, e.link.module)
+	} else {
+		e.heard.SetLink("", 0)
+	}
+	rt := router.New(e.radio, ref, cfg)
+	e.rt = rt
+	rt.Start()
+	go e.routerEvents(rt, e.irc)
+}
+
+// routerEvents feeds router events to the Last Heard list and listener
+// until rt stops. It must not take e.mu (Stop is called with it held while
+// the router may be waiting to hand over an event).
+func (e *Engine) routerEvents(rt *router.Router, irc *ircddb.Client) {
+	rxTimer := time.NewTimer(rxTimeout)
+	rxTimer.Stop()
+	defer rxTimer.Stop()
+	var rx, tx bool
+	set := func(r, t bool) {
+		if r != rx || t != tx {
+			rx, tx = r, t
+			e.l.OnActivity(rx, tx)
+		}
+	}
+	for {
+		select {
+		case evt, ok := <-rt.Events():
+			if !ok {
+				return
+			}
+			if evt.Err != nil {
+				e.logf("Router error: %v", evt.Err)
+				continue
+			}
+			if evt.Note != "" {
+				e.logf("%s", evt.Note)
+			}
+			isRX := evt.Direction == router.DirRX
+			if h := evt.Header; h != nil {
+				e.heard.Start(*h, isRX, time.Now())
+				dir := "RX"
+				if !isRX {
+					dir = "TX"
+					if irc != nil {
+						irc.AnnounceUser(*h, txText)
+					}
+					set(rx, true)
+				}
+				e.logf("%s header: %s → %s", dir, strings.TrimSpace(h.MyCall), strings.TrimSpace(h.YourCall))
+			}
+			if f := evt.Frame; f != nil {
+				e.heard.Frame(*f, isRX)
+				if isRX {
+					set(true, tx)
+					rxTimer.Reset(rxTimeout)
+				}
+				if f.End {
+					if isRX {
+						rxTimer.Stop()
+						set(false, tx)
+					} else {
+						set(rx, false)
+					}
+				}
+			}
+		case <-rxTimer.C:
+			set(false, tx)
+			e.heard.EndAll(true)
+		}
+	}
+}
+
+// heardRow is the JSON form of a Last Heard row passed to OnHeard.
+type heardRow struct {
+	Time    string `json:"time"`
+	Call    string `json:"call"`
+	Target  string `json:"target"`
+	Message string `json:"message"`
+	Net     bool   `json:"net"`
+	Active  bool   `json:"active"`
+}
+
+func (e *Engine) sendHeard() {
+	rows := e.heard.Rows()
+	out := make([]heardRow, len(rows))
+	for i, r := range rows {
+		out[i] = heardRow{r.Time, r.Callsign, r.Target, r.Message, r.Net, r.Active}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return
+	}
+	e.l.OnHeard(string(b))
+}

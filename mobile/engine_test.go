@@ -1,0 +1,312 @@
+package mobile
+
+import (
+	"bytes"
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/S7R4nG3/refconnect/internal/dstar"
+	"github.com/S7R4nG3/refconnect/internal/protocol"
+)
+
+// fakePort records what the engine writes to the radio.
+type fakePort struct {
+	mu     sync.Mutex
+	out    bytes.Buffer
+	closed bool
+}
+
+func (p *fakePort) Write(b []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.out.Write(b)
+	return nil
+}
+
+func (p *fakePort) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	return nil
+}
+
+func (p *fakePort) written() []byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]byte(nil), p.out.Bytes()...)
+}
+
+func (p *fakePort) isClosed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
+}
+
+// fakeListener records the engine's callbacks.
+type fakeListener struct {
+	mu    sync.Mutex
+	logs  []string
+	link  []int32
+	radio []int32
+	heard string
+}
+
+func (l *fakeListener) OnLog(line string) { l.mu.Lock(); l.logs = append(l.logs, line); l.mu.Unlock() }
+func (l *fakeListener) OnLinkState(s int32, _ string) {
+	l.mu.Lock()
+	l.link = append(l.link, s)
+	l.mu.Unlock()
+}
+func (l *fakeListener) OnRadioState(s int32, _ string) {
+	l.mu.Lock()
+	l.radio = append(l.radio, s)
+	l.mu.Unlock()
+}
+func (l *fakeListener) OnActivity(_, _ bool) {}
+func (l *fakeListener) OnHeard(j string)     { l.mu.Lock(); l.heard = j; l.mu.Unlock() }
+
+func (l *fakeListener) has(get func(*fakeListener) []int32, want int32) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, s := range get(l) {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *fakeListener) heardRows(t *testing.T) []heardRow {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var rows []heardRow
+	if l.heard != "" {
+		if err := json.Unmarshal([]byte(l.heard), &rows); err != nil {
+			t.Fatalf("OnHeard JSON: %v", err)
+		}
+	}
+	return rows
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// fakeReflector accepts any link and records the headers sent to it.
+type fakeReflector struct {
+	mu    sync.Mutex
+	state protocol.LinkState
+	cfg   protocol.Config
+	hdrs  []dstar.DVHeader
+	evCh  chan protocol.Event
+	hdrCh chan dstar.DVHeader
+	frmCh chan dstar.DVFrame
+}
+
+func newFakeReflector() *fakeReflector {
+	return &fakeReflector{
+		evCh:  make(chan protocol.Event, 8),
+		hdrCh: make(chan dstar.DVHeader, 8),
+		frmCh: make(chan dstar.DVFrame, 8),
+	}
+}
+
+func (f *fakeReflector) Connect(cfg protocol.Config) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cfg, f.state = cfg, protocol.StateConnected
+	return nil
+}
+
+func (f *fakeReflector) Disconnect() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state == protocol.StateConnected {
+		f.state = protocol.StateDisconnected
+		close(f.evCh)
+	}
+	return nil
+}
+
+func (f *fakeReflector) State() protocol.LinkState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.state
+}
+
+func (f *fakeReflector) SendHeader(h dstar.DVHeader) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hdrs = append(f.hdrs, h)
+	return nil
+}
+
+func (f *fakeReflector) sentHeaders() []dstar.DVHeader {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]dstar.DVHeader(nil), f.hdrs...)
+}
+
+func (f *fakeReflector) SendFrame(dstar.DVFrame) error    { return nil }
+func (f *fakeReflector) RxHeaders() <-chan dstar.DVHeader { return f.hdrCh }
+func (f *fakeReflector) RxFrames() <-chan dstar.DVFrame   { return f.frmCh }
+func (f *fakeReflector) Events() <-chan protocol.Event    { return f.evCh }
+
+// rxHeaderFrame is the DV Gateway Terminal frame the radio sends when it
+// keys up: [LEN][0x10][41-byte header with CRC][00][FF].
+func rxHeaderFrame(t *testing.T, h dstar.DVHeader) []byte {
+	t.Helper()
+	raw, err := dstar.EncodeHeader(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frm := []byte{0, 0x10}
+	frm = append(frm, raw[:]...)
+	frm = append(frm, 0x00, 0xFF)
+	frm[0] = byte(len(frm) - 1)
+	return frm
+}
+
+func TestOpenRadioInitAndAnswer(t *testing.T) {
+	l := &fakeListener{}
+	e := NewEngine(l)
+	p := &fakePort{}
+	if err := e.OpenRadio(p, "IC-705"); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Shutdown()
+	if err := e.OpenRadio(&fakePort{}, "again"); err == nil {
+		t.Error("second OpenRadio succeeded")
+	}
+	if w := p.written(); !bytes.HasPrefix(w, []byte{0xFF, 0xFF, 0xFF}) {
+		t.Errorf("first bytes written = % X, want the FF FF FF init flush", w)
+	}
+	waitFor(t, "a poll", func() bool { return bytes.Contains(p.written(), []byte{0x02, 0x02, 0xFF}) })
+
+	e.Feed([]byte{0xFF, 0xFF, 0xFF, 0x03, 0x03, 0x00, 0xFF}) // init echo, poll ack
+	waitFor(t, "RadioAnswering", func() bool {
+		return l.has(func(l *fakeListener) []int32 { return l.radio }, RadioAnswering)
+	})
+}
+
+func TestPortGoneClosesRadio(t *testing.T) {
+	l := &fakeListener{}
+	e := NewEngine(l)
+	p := &fakePort{}
+	if err := e.OpenRadio(p, "IC-705"); err != nil {
+		t.Fatal(err)
+	}
+	e.PortGone()
+	if !p.isClosed() {
+		t.Error("port not closed after PortGone")
+	}
+	if !l.has(func(l *fakeListener) []int32 { return l.radio }, RadioClosed) {
+		t.Error("no RadioClosed state")
+	}
+	e.Feed([]byte{0x03, 0x03, 0x00, 0xFF}) // must not block or panic
+	if err := e.OpenRadio(&fakePort{}, "IC-705"); err != nil {
+		t.Errorf("reopen after PortGone: %v", err)
+	}
+	e.Shutdown()
+}
+
+func TestLinkedTransmissionReachesReflectorAndHeard(t *testing.T) {
+	var refs []*fakeReflector
+	old := newReflector
+	newReflector = func(protocol.Protocol) protocol.Reflector {
+		refs = append(refs, newFakeReflector())
+		return refs[len(refs)-1]
+	}
+	defer func() { newReflector = old }()
+
+	l := &fakeListener{}
+	e := NewEngine(l)
+	if err := e.OpenRadio(&fakePort{}, "IC-705"); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Shutdown()
+
+	c := NewLinkConfig()
+	c.Protocol, c.Host, c.Port, c.Module = "DPlus", "w4abc.example.org", 20001, "b"
+	c.TargetCall, c.Repeater = "w4abc", true // a repeater link skips ircDDB
+	c.Callsign, c.Suffix = "kr4gcq", "d"
+	if err := e.Connect(c); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "LinkConnected", func() bool {
+		return l.has(func(l *fakeListener) []int32 { return l.link }, LinkConnected)
+	})
+	if err := e.Connect(c); err == nil {
+		t.Error("Connect while linked succeeded")
+	}
+	ref := refs[0]
+	if ref.cfg.MyCall != "KR4GCQ D" || ref.cfg.Module != 'B' || ref.cfg.TargetCall != "W4ABC" {
+		t.Errorf("reflector config = %+v", ref.cfg)
+	}
+
+	e.Feed(rxHeaderFrame(t, dstar.DVHeader{
+		Flag1: 0x00, RPT2: "DIRECT  ", RPT1: "DIRECT  ",
+		YourCall: "CQCQCQ  ", MyCall: "KR4GCQ  ", MyCallSuffix: "705 ",
+	}))
+	waitFor(t, "header at the reflector", func() bool { return len(ref.sentHeaders()) == 1 })
+	if h := ref.sentHeaders()[0]; h.RPT1 != "W4ABC  B" || h.RPT2 != "W4ABC  B" {
+		t.Errorf("DPlus repeater header RPT1/RPT2 = %q/%q, want W4ABC  B both", h.RPT1, h.RPT2)
+	}
+	waitFor(t, "Last Heard row", func() bool { return len(l.heardRows(t)) == 1 })
+	if r := l.heardRows(t)[0]; r.Call != "KR4GCQ" || r.Net || !r.Active {
+		t.Errorf("heard row = %+v, want our own active TX", r)
+	}
+
+	e.Disconnect()
+	if !l.has(func(l *fakeListener) []int32 { return l.link }, LinkDisconnected) {
+		t.Error("no LinkDisconnected state")
+	}
+	if err := e.Connect(c); err != nil {
+		t.Fatalf("Connect after Disconnect: %v", err)
+	}
+	waitFor(t, "second link", func() bool { return len(refs) == 2 && refs[1].State() == protocol.StateConnected })
+}
+
+func TestLinkConfigValidate(t *testing.T) {
+	good := LinkConfig{Protocol: "DExtra", Host: "xrf757.openquad.net", Port: 30001, Module: "C", TargetCall: "XRF757", Callsign: "KR4GCQ", Suffix: "D"}
+	if lk, err := good.validate(); err != nil || lk.name != "XRF757 C" {
+		t.Fatalf("valid config: name %q, err %v", lk.name, err)
+	}
+	for name, mut := range map[string]func(*LinkConfig){
+		"protocol": func(c *LinkConfig) { c.Protocol = "Foo" },
+		"host":     func(c *LinkConfig) { c.Host = " " },
+		"port":     func(c *LinkConfig) { c.Port = 0 },
+		"module":   func(c *LinkConfig) { c.Module = "1" },
+		"target":   func(c *LinkConfig) { c.TargetCall = "TOOLONGCALL" },
+		"callsign": func(c *LinkConfig) { c.Callsign = "N0CALL" },
+	} {
+		c := good
+		mut(&c)
+		if c.Check() == nil {
+			t.Errorf("%s: invalid config accepted", name)
+		}
+	}
+}
+
+func TestSetTimeZone(t *testing.T) {
+	saved := time.Local
+	defer func() { time.Local = saved }()
+
+	SetTimeZone("America/New_York", -5*3600)
+	if got := time.Local.String(); got != "America/New_York" {
+		t.Errorf("zone = %q, want America/New_York", got)
+	}
+	SetTimeZone("Nowhere/Special", 3600) // unknown: fixed offset
+	if _, off := time.Date(2026, 1, 1, 0, 0, 0, 0, time.Local).Zone(); off != 3600 {
+		t.Errorf("fallback offset = %d, want 3600", off)
+	}
+}

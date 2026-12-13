@@ -48,6 +48,43 @@ jobs:
       - name: Build
         run: go build ./...
 
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Test Go core
+        run: go test ./mobile ./internal/heard ./internal/radio
+
+      # The runner image ships the Android SDK and NDK.
+      - name: Build AAR (gomobile bind)
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" make android-aar
+
+      - name: Build APK
+        working-directory: android
+        run: gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: refconnect-android-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+
   linux-packages:
     name: Linux packages (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}

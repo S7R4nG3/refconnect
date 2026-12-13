@@ -14,7 +14,7 @@ else
   LDFLAGS = -ldflags="-extldflags=-Wl,-no_warn_duplicate_libraries"
 endif
 
-.PHONY: run build build-windows bundle icons-windows install-linux deb rpm appimage clean
+.PHONY: run build build-windows bundle icons-windows install-linux deb rpm appimage clean android-tools android-aar android android-release
 
 linux-packages:
 	sudo apt install -y libxi-dev libxinerama-dev libxrandr-dev libxcursor-dev libxxf86vm-dev
@@ -81,6 +81,35 @@ rpm: build
 
 appimage:
 	@VERSION=$(VERSION) bash packaging/build-appimage.sh .
+
+# --- Android (see android/README.md) ---------------------------------------
+# android-aar binds the Go core (./mobile) into an AAR with gomobile, at the
+# versions pinned by the tool directives in go.mod. Needs the Android SDK
+# and NDK: set ANDROID_HOME, and ANDROID_NDK_HOME if the NDK isn't under
+# $ANDROID_HOME/ndk.
+ANDROID_AAR   = android/app/libs/refconnect.aar
+ANDROID_GOBIN = $(CURDIR)/.gobin
+GRADLE       ?= $(if $(wildcard android/gradlew),./gradlew,gradle)
+
+android-tools:
+	@GOBIN=$(ANDROID_GOBIN) go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+
+android-aar: android-tools
+	@mkdir -p $(dir $(ANDROID_AAR))
+	@PATH="$(ANDROID_GOBIN):$$PATH" gomobile bind -target=android/arm64,android/arm,android/amd64 \
+		-androidapi 26 -javapkg=io.github.s7r4ng3.refconnect -o $(ANDROID_AAR) ./mobile
+
+# Debug APK at android/app/build/outputs/apk/debug/app-debug.apk.
+android: android-aar
+	@cd android && $(GRADLE) assembleDebug
+
+# Signed bundle for Google Play at
+# android/app/build/outputs/bundle/release/app-release.aab. Needs the upload
+# key (android/README.md, "Releasing to Google Play"). For an Android-only
+# rebuild of the same version: make android-release REFCONNECT_BUILD=1
+android-release: android-aar
+	@cd android && REFCONNECT_BUILD=$(REFCONNECT_BUILD) $(GRADLE) bundleRelease
+	@echo "Built android/app/build/outputs/bundle/release/app-release.aab"
 
 clean:
 	@rm -f $(BINARY) $(EXE)

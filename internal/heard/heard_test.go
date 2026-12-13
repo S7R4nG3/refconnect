@@ -1,4 +1,4 @@
-package ui
+package heard
 
 import (
 	"fmt"
@@ -12,19 +12,19 @@ func heardHdr(call string, stream uint16) dstar.DVHeader {
 	return dstar.DVHeader{MyCall: call, YourCall: "CQCQCQ  ", StreamID: stream}
 }
 
-func calls(l *heardList) []string {
+func calls(l *List) []string {
 	var out []string
-	for _, r := range l.rows() {
+	for _, r := range l.Rows() {
 		out = append(out, r.Callsign)
 	}
 	return out
 }
 
 func TestHeardListOneRowPerCallsign(t *testing.T) {
-	var l heardList
+	var l List
 	now := time.Now()
 	for i, c := range []string{"AA1A", "BB2B", "CC3C", "AA1A", "DD4D"} {
-		l.start(heardHdr(c, uint16(i+1)), true, now.Add(time.Duration(i)*time.Second))
+		l.Start(heardHdr(c, uint16(i+1)), true, now.Add(time.Duration(i)*time.Second))
 	}
 	got := calls(&l)
 	want := []string{"DD4D", "AA1A", "CC3C", "BB2B"}
@@ -39,38 +39,38 @@ func TestHeardListOneRowPerCallsign(t *testing.T) {
 }
 
 func TestHeardListKeepsLatest(t *testing.T) {
-	var l heardList
+	var l List
 	now := time.Now()
-	for i := 0; i <= heardKeep; i++ { // one more than it keeps
-		l.start(heardHdr(fmt.Sprintf("K%dAA", i), uint16(i+1)), true, now)
+	for i := 0; i <= Keep; i++ { // one more than it keeps
+		l.Start(heardHdr(fmt.Sprintf("K%dAA", i), uint16(i+1)), true, now)
 	}
 	got := calls(&l)
-	if len(got) != heardKeep || got[0] != fmt.Sprintf("K%dAA", heardKeep) || got[heardKeep-1] != "K1AA" {
+	if len(got) != Keep || got[0] != fmt.Sprintf("K%dAA", Keep) || got[Keep-1] != "K1AA" {
 		t.Fatalf("kept %d rows, first %q last %q; want %d, newest first, K0AA dropped",
-			len(got), got[0], got[len(got)-1], heardKeep)
+			len(got), got[0], got[len(got)-1], Keep)
 	}
 }
 
 func TestHeardListRow(t *testing.T) {
-	var l heardList
+	var l List
 	start := time.Date(2026, 12, 10, 14, 3, 22, 0, time.Local)
-	l.start(dstar.DVHeader{MyCall: "VK5ACX  ", MyCallSuffix: "ID51", YourCall: "CQCQCQ  ",
+	l.Start(dstar.DVHeader{MyCall: "VK5ACX  ", MyCallSuffix: "ID51", YourCall: "CQCQCQ  ",
 		RPT1: "VK5ACX B", RPT2: "REF001 C", StreamID: 7}, true, start)
-	r := l.rows()[0]
+	r := l.Rows()[0]
 	if r.Time != "14:03:22" || r.Callsign != "VK5ACX" || r.Target != "REF001 C" || !r.Net || !r.Active {
 		t.Fatalf("active row = %+v", r)
 	}
-	l.frame(dstar.DVFrame{StreamID: 7}, true)
-	if !l.rows()[0].Active {
+	l.Frame(dstar.DVFrame{StreamID: 7}, true)
+	if !l.Rows()[0].Active {
 		t.Fatal("a voice frame without End ended the row")
 	}
-	l.frame(dstar.DVFrame{StreamID: 7, End: true}, true)
-	if r := l.rows()[0]; r.Active {
+	l.Frame(dstar.DVFrame{StreamID: 7, End: true}, true)
+	if r := l.Rows()[0]; r.Active {
 		t.Fatalf("ended row = %+v, want inactive", r)
 	}
 
-	l.start(heardHdr("KR4GCQ  ", 0), false, start)
-	if r := l.rows()[0]; r.Net || !r.Active {
+	l.Start(heardHdr("KR4GCQ  ", 0), false, start)
+	if r := l.Rows()[0]; r.Net || !r.Active {
 		t.Fatalf("own transmission row = %+v, want not Net, active", r)
 	}
 }
@@ -78,48 +78,48 @@ func TestHeardListRow(t *testing.T) {
 // Interleaved network streams end by stream ID; our own radio's frames
 // never end a network entry.
 func TestHeardListMatchesStreams(t *testing.T) {
-	var l heardList
+	var l List
 	now := time.Now()
-	l.start(heardHdr("AA1A", 1), true, now)
-	l.start(heardHdr("BB2B", 2), true, now)
-	l.start(heardHdr("KR4GCQ", 0), false, now)
+	l.Start(heardHdr("AA1A", 1), true, now)
+	l.Start(heardHdr("BB2B", 2), true, now)
+	l.Start(heardHdr("KR4GCQ", 0), false, now)
 
-	l.frame(dstar.DVFrame{End: true}, false)
-	l.frame(dstar.DVFrame{StreamID: 1, End: true}, true)
+	l.Frame(dstar.DVFrame{End: true}, false)
+	l.Frame(dstar.DVFrame{StreamID: 1, End: true}, true)
 	active := map[string]bool{}
-	for _, r := range l.rows() {
+	for _, r := range l.Rows() {
 		active[r.Callsign] = r.Active
 	}
 	if active["AA1A"] || !active["BB2B"] || active["KR4GCQ"] {
 		t.Fatalf("active = %v, want only BB2B still active", active)
 	}
 
-	l.endAll(true)
-	if l.rows()[1].Active {
+	l.EndAll(true)
+	if l.Rows()[1].Active {
 		t.Fatal("endAll(true) left a network entry active")
 	}
 }
 
 // A header repeated for the same stream keeps the transmission's start.
 func TestHeardListRepeatedHeader(t *testing.T) {
-	var l heardList
+	var l List
 	start := time.Date(2026, 12, 10, 14, 3, 22, 0, time.Local)
-	l.start(heardHdr("AA1A", 1), true, start)
-	l.start(heardHdr("AA1A", 1), true, start.Add(time.Second))
-	if r := l.rows(); len(r) != 1 || r[0].Time != "14:03:22" {
+	l.Start(heardHdr("AA1A", 1), true, start)
+	l.Start(heardHdr("AA1A", 1), true, start.Add(time.Second))
+	if r := l.Rows(); len(r) != 1 || r[0].Time != "14:03:22" {
 		t.Fatalf("rows = %+v, want one entry timed from the first header", r)
 	}
 }
 
 func TestHeardListOnChange(t *testing.T) {
-	var l heardList
+	var l List
 	n := 0
-	l.onChange = func() { n++ }
-	l.start(heardHdr("AA1A", 1), true, time.Now())
-	l.frame(dstar.DVFrame{StreamID: 1}, true) // not a visible change
-	l.frame(dstar.DVFrame{StreamID: 1, End: true}, true)
+	l.OnChange = func() { n++ }
+	l.Start(heardHdr("AA1A", 1), true, time.Now())
+	l.Frame(dstar.DVFrame{StreamID: 1}, true) // not a visible change
+	l.Frame(dstar.DVFrame{StreamID: 1, End: true}, true)
 	if n != 2 {
-		t.Fatalf("onChange called %d times, want 2 (start, end)", n)
+		t.Fatalf("OnChange called %d times, want 2 (start, end)", n)
 	}
 }
 
@@ -131,8 +131,8 @@ func TestHeardTarget(t *testing.T) {
 		{"N0CALL B", "W4ABC  G", "W4ABC G"},  // RPT1 another callsign: keep RPT2
 		{"", "", ""},
 	} {
-		if got := heardTarget(dstar.DVHeader{RPT1: tc.rpt1, RPT2: tc.rpt2}); got != tc.want {
-			t.Errorf("heardTarget(RPT1 %q, RPT2 %q) = %q, want %q", tc.rpt1, tc.rpt2, got, tc.want)
+		if got := Target(dstar.DVHeader{RPT1: tc.rpt1, RPT2: tc.rpt2}); got != tc.want {
+			t.Errorf("Target(RPT1 %q, RPT2 %q) = %q, want %q", tc.rpt1, tc.rpt2, got, tc.want)
 		}
 	}
 }
@@ -156,43 +156,43 @@ func TestHeardListOnlyLinkedTarget(t *testing.T) {
 		{"W4NYR", 'C', "W4NYR  C", "W4NYR  G", true}, // gateway RPT2, module in RPT1
 		{"", 0, "REF001 C", "KK4BXE G", true},        // no link: nothing to filter on
 	} {
-		var l heardList
-		l.setLink(tc.link, tc.module)
-		l.start(dstar.DVHeader{MyCall: "KK4UDR  ", RPT1: tc.rpt1, RPT2: tc.rpt2, StreamID: 1}, true, time.Now())
-		if listed := len(l.rows()) == 1; listed != tc.listed {
+		var l List
+		l.SetLink(tc.link, tc.module)
+		l.Start(dstar.DVHeader{MyCall: "KK4UDR  ", RPT1: tc.rpt1, RPT2: tc.rpt2, StreamID: 1}, true, time.Now())
+		if listed := len(l.Rows()) == 1; listed != tc.listed {
 			t.Errorf("linked to %s %c, RPT1 %q RPT2 %q: listed = %v, want %v",
 				tc.link, tc.module, tc.rpt1, tc.rpt2, listed, tc.listed)
 		}
 	}
 
 	// Our own transmissions are always listed.
-	var l heardList
-	l.setLink("REF001", 'C')
-	l.start(dstar.DVHeader{MyCall: "KR4GCQ  ", RPT1: "KR4GCQ D", RPT2: "REF001 C"}, false, time.Now())
-	if len(l.rows()) != 1 {
+	var l List
+	l.SetLink("REF001", 'C')
+	l.Start(dstar.DVHeader{MyCall: "KR4GCQ  ", RPT1: "KR4GCQ D", RPT2: "REF001 C"}, false, time.Now())
+	if len(l.Rows()) != 1 {
 		t.Fatal("own transmission not listed")
 	}
 }
 
 // sendText feeds a station's slow-data text message as one superframe of
 // voice frames on stream.
-func sendText(l *heardList, msg string, stream uint16, net, end bool) {
+func sendText(l *List, msg string, stream uint16, net, end bool) {
 	sf := dstar.EncodeTextMessage(msg)
 	for seq, sd := range sf {
-		l.frame(dstar.DVFrame{StreamID: stream, Seq: uint8(seq), SlowData: sd, End: end && seq == len(sf)-1}, net)
+		l.Frame(dstar.DVFrame{StreamID: stream, Seq: uint8(seq), SlowData: sd, End: end && seq == len(sf)-1}, net)
 	}
 }
 
 // A station's text message is decoded from its slow data, matched to its
 // stream, and kept on its next transmission until that one carries a new one.
 func TestHeardListMessage(t *testing.T) {
-	var l heardList
+	var l List
 	now := time.Now()
-	l.start(heardHdr("AA1A", 1), true, now)
-	l.start(heardHdr("BB2B", 2), true, now)
+	l.Start(heardHdr("AA1A", 1), true, now)
+	l.Start(heardHdr("BB2B", 2), true, now)
 	sendText(&l, "Dave in Raleigh", 1, true, true)
-	rows := map[string]heardRow{}
-	for _, r := range l.rows() {
+	rows := map[string]Row{}
+	for _, r := range l.Rows() {
 		rows[r.Callsign] = r
 	}
 	if rows["AA1A"].Message != "Dave in Raleigh" || rows["BB2B"].Message != "" {
@@ -202,34 +202,34 @@ func TestHeardListMessage(t *testing.T) {
 		t.Error("the End frame didn't end AA1A's transmission")
 	}
 
-	l.start(heardHdr("AA1A", 3), true, now)
-	if m := l.rows()[0].Message; m != "Dave in Raleigh" {
+	l.Start(heardHdr("AA1A", 3), true, now)
+	if m := l.Rows()[0].Message; m != "Dave in Raleigh" {
 		t.Fatalf("new transmission without a message shows %q, want the last one kept", m)
 	}
 	sendText(&l, "Mobile", 3, true, false)
-	if m := l.rows()[0].Message; m != "Mobile" {
+	if m := l.Rows()[0].Message; m != "Mobile" {
 		t.Fatalf("new message = %q, want Mobile", m)
 	}
 
-	l.start(heardHdr("KR4GCQ", 0), false, now)
+	l.Start(heardHdr("KR4GCQ", 0), false, now)
 	sendText(&l, "RefConnect", 0, false, true)
-	if r := l.rows()[0]; r.Callsign != "KR4GCQ" || r.Message != "RefConnect" {
+	if r := l.Rows()[0]; r.Callsign != "KR4GCQ" || r.Message != "RefConnect" {
 		t.Fatalf("own transmission row %+v, want message RefConnect", r)
 	}
 }
 
-// The Callsign column shows a callsign's first heardCallLen characters, no
+// The Callsign column shows a callsign's first CallLen characters, no
 // suffix.
 func TestHeardListCallsignTrimmed(t *testing.T) {
-	var l heardList
+	var l List
 	now := time.Now()
 	for i, c := range []struct{ mycall, suffix, want string }{
 		{"KR4GCQ  ", "705 ", "KR4GCQ"},
 		{"W4ABC  B", "", "W4ABC"},
 		{"VA3ABCDE", "ID51", "VA3ABC"},
 	} {
-		l.start(dstar.DVHeader{MyCall: c.mycall, MyCallSuffix: c.suffix, StreamID: uint16(i + 1)}, true, now)
-		if got := l.rows()[0].Callsign; got != c.want {
+		l.Start(dstar.DVHeader{MyCall: c.mycall, MyCallSuffix: c.suffix, StreamID: uint16(i + 1)}, true, now)
+		if got := l.Rows()[0].Callsign; got != c.want {
 			t.Errorf("MyCall %q / %q shown as %q, want %q", c.mycall, c.suffix, got, c.want)
 		}
 	}

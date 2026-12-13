@@ -4,8 +4,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -150,4 +152,18 @@ func Save(c *Config) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "config.yaml"), data, 0o644)
+}
+
+// GatewayCall constructs the full 8-char D-STAR gateway callsign from the
+// stored base callsign and suffix letter (e.g. "KR4GCQ" + "D" → "KR4GCQ D").
+func GatewayCall(callsign, suffix string) string {
+	s := strings.ToUpper(suffix)
+	if len(s) != 1 || (s[0] != ' ' && (s[0] < 'A' || s[0] > 'Z')) {
+		s = " "
+	}
+	base := strings.ToUpper(strings.TrimSpace(callsign))
+	if len(base) > 7 {
+		base = base[:7]
+	}
+	return fmt.Sprintf("%-7s%s", base, s)
 }

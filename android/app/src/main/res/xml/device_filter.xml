@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Radios RefConnect recognises; see knownRadios in internal/radio/detect.go
+     (USB vendor 0x0C26 = Icom). -->
+<resources>
+    <usb-device vendor-id="3110" product-id="54" />  <!-- 0x0C26:0x0036 Icom IC-705 -->
+    <usb-device vendor-id="3110" product-id="58" />  <!-- 0x0C26:0x003A Icom ID-52 -->
+    <usb-device vendor-id="3110" product-id="76" />  <!-- 0x0C26:0x004C Icom ID-52 PLUS -->
+</resources>

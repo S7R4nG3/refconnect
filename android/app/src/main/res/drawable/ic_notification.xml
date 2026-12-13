@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- mast -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M52,50h4l6,30h-4l-1.6,-8h-8.8l-1.6,8h-4zM49.2,68h9.6l-2,-10h-5.6z" />
+    <!-- antenna tip -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54,46m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+    <!-- inner waves -->
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M45.5,37.5a12,12 0,0 0,0 17M62.5,37.5a12,12 0,0 1,0 17" />
+    <!-- outer waves -->
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M39.5,31.5a20.5,20.5 0,0 0,0 29M68.5,31.5a20.5,20.5 0,0 1,0 29" />
+</vector>

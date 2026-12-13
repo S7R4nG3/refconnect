@@ -1,0 +1,101 @@
+# RefConnect for Android
+
+A native Android front end for RefConnect. The UI is Kotlin and Jetpack Compose. The D-STAR work runs in the same Go code as the desktop app (`internal/…`: protocol clients, router, DV Gateway Terminal framer, Last Heard list), compiled into an AAR with `gomobile bind`.
+
+**Status: early milestone.** It covers an Icom IC-705 on USB OTG, linking to REF (DPlus), XRF/XLX (DExtra) or DCS reflectors, or to a repeater gateway. It shows link state, RX/TX lights, Last Heard and an activity log, and a foreground service keeps the link up with the screen off. Not yet ported: Bluetooth radios (TH-D75 MMDVM), APRS/DPRS, Radio Check, saved profiles, and DV port probing for unrecognised radios.
+
+## How it fits together
+
+```
+android/app (Kotlin)                         mobile/ (Go, gomobile bind → refconnect.aar)
+──────────────────────                       ─────────────────────────────────────────────
+MainActivity   Compose UI                    Engine      Connect / Disconnect / OpenRadio …
+Core           owns the Engine, StateFlows ─▶  │ Listener ◀── log, link/radio state, heard (JSON)
+UsbRadios      finds USB serial ports          ├─ radio.SerialRadio  (DV Gateway Terminal)
+UsbSession     usb-serial-for-android port ◀──▶│    over portStream: SerialPort.write ⇄ Engine.feed
+LinkService    foreground service, wake/Wi-Fi  ├─ router.Router
+               locks for the session           ├─ dplus / dextra / xlx / dcs clients
+                                               └─ ircDDB, heard.List
+```
+
+- Kotlin owns the USB port: it opens it at 38400 8N1 with DTR and RTS asserted (as the desktop's serial library does), writes the bytes the engine sends (`SerialPort.write`), and passes the bytes it reads to `Engine.feed`. On unplug it calls `Engine.portGone`.
+- The IC-705 is a two-port CDC-ACM device. Port 1 is CI-V and port 2 (USB interface 2) is DV data, so the app picks port 2. It recognises the IC-705, ID-52 and ID-52 PLUS by USB ID (`res/xml/device_filter.xml`, `UsbRadios.kt`), matching `knownRadios` in `internal/radio/detect.go`.
+- A session lasts from **Connect** to **Disconnect**, like the desktop. Connect opens the radio (asking for USB permission if needed), starts the link and starts `LinkService`. If the radio is unplugged mid-session, plugging it back in reopens it.
+
+## Building
+
+You need Go (version per `go.mod`), JDK 17, and the Android SDK with an NDK (Android Studio → SDK Manager → SDK Tools → NDK).
+
+```bash
+export ANDROID_HOME=~/Library/Android/sdk          # macOS default
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/<version> # if not found automatically
+
+make android-aar   # gomobile bind ./mobile → android/app/libs/refconnect.aar
+make android       # …then assembleDebug → android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Then either install the debug APK (`adb install -r android/app/build/outputs/apk/debug/app-debug.apk`), or open `android/` in Android Studio and run it. Rebuild the AAR after changing any Go code.
+
+`android/gradlew` is a wrapper pinned to Gradle 8.11.1 (AGP 8.10 doesn't run on Gradle 9), so you don't need Gradle installed. CI uses Gradle 8.11.1 (`.github/workflows/ci.yml`, job **Android APK**), which builds the AAR and APK and uploads the debug APK as an artifact.
+
+## Releasing to Google Play
+
+Play takes a signed App Bundle (`.aab`) targeting API 36 or later. You sign it with your **upload key**; Play App Signing re-signs it with the key users' phones trust. The upload key never goes in the repository.
+
+1. Create the upload key once and keep it outside the repo, with a backup (a lost upload key can be reset through Play support, but it takes days):
+
+   ```bash
+   keytool -genkeypair -v -keystore ~/Keys/refconnect-upload.jks -alias upload \
+     -keyalg RSA -keysize 4096 -validity 10000
+   ```
+
+2. Point the build at it in `android/local.properties` (gitignored):
+
+   ```properties
+   refconnect.upload.storeFile=/Users/you/Keys/refconnect-upload.jks
+   refconnect.upload.storePassword=…
+   refconnect.upload.keyAlias=upload
+   refconnect.upload.keyPassword=…
+   ```
+
+   CI can set `REFCONNECT_UPLOAD_STORE_FILE`, `_STORE_PASSWORD`, `_KEY_ALIAS` and `_KEY_PASSWORD` instead.
+
+3. Build: `make android-release` → `android/app/build/outputs/bundle/release/app-release.aab`. Without a key the build stops rather than produce an unsigned bundle.
+
+**Version codes.** `versionName` is the desktop version from `version.json`. `versionCode` is `major*100000 + minor*1000 + patch*10 + build`, so 0.19.1 is 19010. Every Play upload needs a higher code: for an Android-only rebuild of the same version, run `make android-release REFCONNECT_BUILD=1` (then 2, …, up to 9).
+
+**First upload.** In Play Console, create the app, then go to Testing → Internal testing → Testers, create an email list with your Google account, and copy the opt-in link. Under Releases → Create new release, accept Play App Signing, upload the `.aab`, and start the rollout. Open the opt-in link on your phone, accept, and install from the Play Store.
+
+The About tab lists the bundled open-source components; their licence texts are in `app/src/main/assets/licenses/`. Update both when a dependency is added (`go list -deps ./mobile`, `app/build.gradle.kts`).
+
+## Using it
+
+1. Radio: DV mode, then `MENU > 2 > DV GW > Gateway Select` = **External Gateway (USB (B))**, then `MENU > 2 > DV GW > <<Terminal Mode>>`.
+2. Connect the IC-705's USB-B port to the phone with an OTG cable. Accept "Open RefConnect?" (tick *always* to skip the prompt next time).
+3. Enter your callsign, pick the reflector and module, and tap **Connect**.
+
+If the status shows *No reply from the radio*, the radio is not in Terminal Mode, or the wrong port is selected.
+
+## Testing without a radio
+
+An emulator for current Android (API 37, 16 KB pages) on an Apple Silicon Mac:
+
+```bash
+sdkmanager "emulator" "system-images;android-37.2;google_apis_ps16k;arm64-v8a"
+avdmanager create avd -n RefConnect_API37 -k "system-images;android-37.2;google_apis_ps16k;arm64-v8a" -d pixel_9
+emulator -avd RefConnect_API37 &
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The emulator can't pass USB through (QEMU's USB passthrough is unusable on Apple Silicon), so debug builds can reach a radio plugged into the computer through a **serial bridge**:
+
+```bash
+# On the computer, with the IC-705 on USB in Terminal Mode:
+go run ./cmd/serialbridge          # finds the DV data port; or -port /dev/cu.usbmodem…3
+```
+
+In the app, pick **Serial bridge 10.0.2.2:5705** as the radio port (10.0.2.2 is the emulator's name for the computer's loopback) and Connect. The bridge passes the radio's bytes through untouched, so everything from the DV Gateway Terminal protocol up (polls, RX/TX, routing, Last Heard) is the real thing; only the USB layer (permission prompt, usb-serial-for-android, replug) is skipped. It opens the serial port only while the app is connected, serves one client at a time, and `-v` hex-dumps the traffic.
+
+To use the bridge from a phone on the same network instead, run it with `-listen 0.0.0.0:5705` and build with `./gradlew assembleDebug -Prefconnect.bridge=<computer's IP>:5705`. Release builds have no bridge entry.
+
+The Go side has host tests: `go test ./mobile`.

@@ -18,6 +18,7 @@ import (
 
 	"github.com/S7R4nG3/refconnect/internal/aprs"
 	"github.com/S7R4nG3/refconnect/internal/config"
+	"github.com/S7R4nG3/refconnect/internal/heard"
 	"github.com/S7R4nG3/refconnect/internal/ircddb"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 	"github.com/S7R4nG3/refconnect/internal/protocol/dcs"
@@ -71,7 +72,7 @@ type App struct {
 	aprsEnabled binding.Bool
 
 	// heard is the Last Heard list shown in the status panel.
-	heard heardList
+	heard heard.List
 
 	// linkActive is set from Connect until Disconnect (connect panel);
 	// Radio Check is only offered while it is false.
@@ -204,7 +205,7 @@ func (a *App) connect(entry config.ReflectorEntry) {
 	}
 	a.reflector = ref
 
-	myCall := buildMyCall(a.cfg.Callsign, a.cfg.CallsignSuffix)
+	myCall := config.GatewayCall(a.cfg.Callsign, a.cfg.CallsignSuffix)
 
 	// Restart ircDDB if the callsign changed so the new callsign gets registered.
 	ircRestarted := false
@@ -375,8 +376,8 @@ func (a *App) disconnect() {
 		a.rxActive.Set(false)           //nolint:errcheck
 		a.txActive.Set(false)           //nolint:errcheck
 	})
-	a.heard.endAll(true)
-	a.heard.endAll(false)
+	a.heard.EndAll(true)
+	a.heard.EndAll(false)
 	a.appendLog("Disconnected.")
 }
 
@@ -619,7 +620,7 @@ func (a *App) startRouter() {
 	if a.rt != nil {
 		a.rt.Stop()
 	}
-	myCall := buildMyCall(a.cfg.Callsign, a.cfg.CallsignSuffix)
+	myCall := config.GatewayCall(a.cfg.Callsign, a.cfg.CallsignSuffix)
 	var rt *router.Router
 	rt = router.New(a.radio, a.reflector, router.Config{
 		DropTXWhenDisconnected: true,
@@ -649,9 +650,9 @@ func (a *App) startRouter() {
 	})
 	a.rt = rt
 	if a.reflector != nil {
-		a.heard.setLink(a.reflectorCall, a.reflectorModule)
+		a.heard.SetLink(a.reflectorCall, a.reflectorModule)
 	} else {
-		a.heard.setLink("", 0)
+		a.heard.SetLink("", 0)
 	}
 	rt.Start()
 
@@ -692,7 +693,7 @@ func (a *App) startRouter() {
 				}
 				if evt.Header != nil {
 					who := evt.Header.MyCall
-					a.heard.start(*evt.Header, evt.Direction == router.DirRX, time.Now())
+					a.heard.Start(*evt.Header, evt.Direction == router.DirRX, time.Now())
 					dir := "RX"
 					if evt.Direction == router.DirTX {
 						dir = "TX"
@@ -707,7 +708,7 @@ func (a *App) startRouter() {
 					}
 				}
 				if evt.Frame != nil {
-					a.heard.frame(*evt.Frame, evt.Direction == router.DirRX)
+					a.heard.Frame(*evt.Frame, evt.Direction == router.DirRX)
 					if evt.Direction == router.DirRX {
 						setRX(true)
 						rxTimer.Reset(rxTimeoutDur)
@@ -725,7 +726,7 @@ func (a *App) startRouter() {
 			case <-rxTimer.C:
 				log.Printf("ui: RX audio stopped — clearing indicator")
 				setRX(false)
-				a.heard.endAll(true)
+				a.heard.EndAll(true)
 			}
 		}
 	}()
@@ -740,18 +741,4 @@ func (a *App) shutdown() {
 	if err := config.Save(a.cfg); err != nil {
 		_ = err // best-effort save on exit
 	}
-}
-
-// buildMyCall constructs the full 8-char D-STAR gateway callsign from the
-// stored base callsign and suffix letter (e.g. "KR4GCQ" + "D" → "KR4GCQ D").
-func buildMyCall(callsign, suffix string) string {
-	s := strings.ToUpper(suffix)
-	if len(s) != 1 || (s[0] != ' ' && (s[0] < 'A' || s[0] > 'Z')) {
-		s = " "
-	}
-	base := strings.ToUpper(strings.TrimSpace(callsign))
-	if len(base) > 7 {
-		base = base[:7]
-	}
-	return fmt.Sprintf("%-7s%s", base, s)
 }
