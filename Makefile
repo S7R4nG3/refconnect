@@ -14,7 +14,7 @@ else
   LDFLAGS = -ldflags="-extldflags=-Wl,-no_warn_duplicate_libraries"
 endif
 
-.PHONY: run build build-windows bundle icons-windows install-linux deb rpm appimage clean android-tools android-aar android android-release
+.PHONY: run build build-windows bundle icons-windows install-linux deb rpm appimage clean android-tools android-aar android android-release emulate
 
 linux-packages:
 	sudo apt install -y libxi-dev libxinerama-dev libxrandr-dev libxcursor-dev libxxf86vm-dev
@@ -87,6 +87,14 @@ appimage:
 # versions pinned by the tool directives in go.mod. Needs the Android SDK
 # and NDK: set ANDROID_HOME, and ANDROID_NDK_HOME if the NDK isn't under
 # $ANDROID_HOME/ndk.
+# The SDK and JDK default to their Homebrew locations (android-commandlinetools
+# and openjdk@17) when not set in the environment.
+ANDROID_HOME ?= $(firstword $(wildcard /opt/homebrew/share/android-commandlinetools $(HOME)/Library/Android/sdk))
+JAVA_HOME    ?= $(firstword $(wildcard /opt/homebrew/opt/openjdk@17 /usr/local/opt/openjdk@17))
+export ANDROID_HOME JAVA_HOME
+ifneq ($(JAVA_HOME),)
+  export PATH := $(JAVA_HOME)/bin:$(PATH)
+endif
 ANDROID_AAR   = android/app/libs/refconnect.aar
 ANDROID_GOBIN = $(CURDIR)/.gobin
 GRADLE       ?= $(if $(wildcard android/gradlew),./gradlew,gradle)
@@ -102,6 +110,34 @@ android-aar: android-tools
 # Debug APK at android/app/build/outputs/apk/debug/app-debug.apk.
 android: android-aar
 	@cd android && $(GRADLE) assembleDebug
+
+# emulate builds the debug APK, boots the emulator (AVD; see android/README.md,
+# "Testing without a radio") unless one is running, installs and starts the
+# app, then runs the serial bridge to the radio on USB until Ctrl-C (the
+# emulator keeps running). BRIDGE_FLAGS passes flags to it, e.g. -v.
+AVD          ?= RefConnect_API37
+ADB           = $(ANDROID_HOME)/platform-tools/adb
+ANDROID_APK   = android/app/build/outputs/apk/debug/app-debug.apk
+ANDROID_PKG   = io.github.s7r4ng3.refconnect
+
+emulate: android
+	@if ! $(ADB) devices | grep -q '^emulator-'; then \
+		echo "Booting the $(AVD) emulator (log: android/build/emulator.log)…"; \
+		mkdir -p android/build; \
+		perl -MPOSIX -e 'setsid(); exec @ARGV or die "$$!\n"' \
+			$(ANDROID_HOME)/emulator/emulator -avd $(AVD) >android/build/emulator.log 2>&1 </dev/null & \
+	fi
+	@$(ADB) -e wait-for-device
+	@until [ "$$($(ADB) -e shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 2; done
+	@out=$$($(ADB) -e install -r $(ANDROID_APK) 2>&1) || { \
+		case "$$out" in *INSTALL_FAILED_UPDATE_INCOMPATIBLE*) \
+			echo "The installed app is signed with another key (a release build): reinstalling, which clears its data."; \
+			$(ADB) -e uninstall $(ANDROID_PKG) >/dev/null && $(ADB) -e install $(ANDROID_APK) >/dev/null;; \
+		*) echo "$$out"; exit 1;; esac; }
+	@$(ADB) -e shell am start -n $(ANDROID_PKG)/.MainActivity >/dev/null
+	@echo "RefConnect is running. In the app, pick \"Serial bridge 10.0.2.2:5705\" as the radio port."
+	@go run ./cmd/serialbridge $(BRIDGE_FLAGS) || \
+		echo "No serial bridge: the app runs without a radio. Plug the radio in (Terminal Mode) and run: go run ./cmd/serialbridge"
 
 # Signed bundle for Google Play at
 # android/app/build/outputs/bundle/release/app-release.aab. Needs the upload

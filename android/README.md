@@ -87,6 +87,8 @@ emulator -avd RefConnect_API37 &
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+Or, from the repository root, `make emulate` does it all. It builds the debug APK, boots the emulator unless one is running, installs and starts the app, then runs the serial bridge below until Ctrl-C. The emulator keeps running after Ctrl-C. It finds the SDK and JDK at their Homebrew locations unless `ANDROID_HOME`/`JAVA_HOME` are set; `AVD=…` picks another emulator and `BRIDGE_FLAGS=-v` hex-dumps the radio traffic.
+
 The emulator can't pass USB through (QEMU's USB passthrough is unusable on Apple Silicon), so debug builds can reach a radio plugged into the computer through a **serial bridge**:
 
 ```bash
