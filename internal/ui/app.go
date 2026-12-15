@@ -20,6 +20,7 @@ import (
 	"github.com/S7R4nG3/refconnect/internal/config"
 	"github.com/S7R4nG3/refconnect/internal/heard"
 	"github.com/S7R4nG3/refconnect/internal/ircddb"
+	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 	"github.com/S7R4nG3/refconnect/internal/protocol/dcs"
 	"github.com/S7R4nG3/refconnect/internal/protocol/dextra"
@@ -70,6 +71,14 @@ type App struct {
 	txActive    binding.Bool
 	linkState   binding.String
 	aprsEnabled binding.Bool
+
+	// overlay floats cards over the whole window (the link quality graph);
+	// set by buildMainWindow, nil in tests that build a single panel.
+	overlay *floatLayer
+
+	// onLinkStats shows the link's health in the status panel; set by
+	// buildStatusPanel, called on the UI thread (see linkhealth.go).
+	onLinkStats func(linkstats.Snapshot)
 
 	// heard is the Last Heard list shown in the status panel.
 	heard heard.List
@@ -151,6 +160,7 @@ func Run(cfg *config.Config, version string) {
 			}
 		}))
 		go a.checkForUpdate()
+		go a.pollLinkStats()
 	})
 
 	a.theme = newRefconnectTheme(cfg.UI.Theme)
@@ -375,6 +385,7 @@ func (a *App) disconnect() {
 		a.linkState.Set("Disconnected") //nolint:errcheck
 		a.rxActive.Set(false)           //nolint:errcheck
 		a.txActive.Set(false)           //nolint:errcheck
+		a.refreshLinkStats()
 	})
 	a.heard.EndAll(true)
 	a.heard.EndAll(false)
@@ -629,7 +640,7 @@ func (a *App) startRouter() {
 		ReflectorCall:          a.reflectorCall,
 		Repeater:               a.repeaterLink,
 		Protocol:               a.linkProtocol,
-		TXText:                 "RefConnect by KR4GCQ",
+		TXText:                 "RefConnect by N4VR",
 		RadioCheck:             a.takeRadioCheck,
 		// With APRS enabled, transmissions carry the position as DPRS so the
 		// reflector dashboard shows a map pin, without a separate beacon
@@ -699,7 +710,7 @@ func (a *App) startRouter() {
 						dir = "TX"
 						// On a repeater link the repeater's gateway announces.
 						if a.irc != nil && !a.repeaterLink {
-							a.irc.AnnounceUser(*evt.Header, "RefConnect by KR4GCQ")
+							a.irc.AnnounceUser(*evt.Header, "RefConnect by N4VR")
 						}
 					}
 					a.appendLog(fmt.Sprintf("%s header: %s → %s", dir, who, evt.Header.YourCall))

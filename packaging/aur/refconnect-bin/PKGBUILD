@@ -1,4 +1,4 @@
-# Maintainer: Dave Streng (KR4GCQ) <https://github.com/S7R4nG3/refconnect>
+# Maintainer: Dave Streng (N4VR) <https://github.com/S7R4nG3/refconnect>
 # AUR package: refconnect-bin — installs the prebuilt GitHub release tarball.
 # Submit to AUR from a checkout of ssh://aur@aur.archlinux.org/refconnect-bin.git :
 #   makepkg --printsrcinfo > .SRCINFO && git add PKGBUILD .SRCINFO && git commit && git push

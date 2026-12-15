@@ -28,6 +28,7 @@ func parseURL(raw string) *url.URL {
 //	│   Need help? [Logs]                 │  ← footer: help link, log toggle
 //	└─────────────────────────────────────┘
 func buildMainWindow(a *App) fyne.CanvasObject {
+	a.overlay = newFloatLayer()
 	connect := buildConnectPanel(a)
 	status := buildStatusPanel(a)
 	ptt := buildPTTPanel(a)
@@ -45,11 +46,11 @@ func buildMainWindow(a *App) fyne.CanvasObject {
 		a.fyneApp.OpenURL(repoURL)
 	})
 
-	qrzURL := parseURL("https://www.qrz.com/db/KR4GCQ")
+	qrzURL := parseURL("https://www.qrz.com/db/N4VR")
 
 	centeredNotice := container.NewCenter(container.NewHBox(
 		widget.NewLabel("© 2026 Dave Streng"),
-		widget.NewHyperlink("KR4GCQ", qrzURL),
+		widget.NewHyperlink("N4VR", qrzURL),
 		ghBtn,
 	))
 
@@ -67,5 +68,5 @@ func buildMainWindow(a *App) fyne.CanvasObject {
 
 	footer := container.NewBorder(nil, nil, darkControls, container.NewHBox(helpLink, logToggleBtn), centeredNotice)
 
-	return container.NewBorder(nil, footer, nil, nil, logSplit)
+	return a.overlay.wrap(container.NewBorder(nil, footer, nil, nil, logSplit))
 }

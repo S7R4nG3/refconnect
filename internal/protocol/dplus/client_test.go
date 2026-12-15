@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/S7R4nG3/refconnect/internal/dstar"
+	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
 
@@ -239,5 +240,65 @@ func TestRXInterleavedStreamHeadersForwardedOnce(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("headers forwarded for streams %04X, want %04X", got, want)
 		}
+	}
+}
+
+// LinkStats counts the voice frames a reflector's stream skips.
+func TestLinkStatsCountsLostFrames(t *testing.T) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	sid := [2]byte{0x12, 0x34}
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			n, from, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			switch n {
+			case 5:
+				conn.WriteToUDP(buf[:n], from) //nolint:errcheck
+			case 28:
+				conn.WriteToUDP([]byte{0x08, 0xC0, 0x04, 0x00, 'O', 'K', 'R', 'W'}, from) //nolint:errcheck
+				conn.WriteToUDP([]byte{0x03, 0x60, 0x00}, from)                           //nolint:errcheck
+				hdr, _ := encodeHeader(sid, dstar.DVHeader{MyCall: "M7GSV   ", YourCall: "CQCQCQ  ", RPT1: "REF001 C", RPT2: "REF001 G"})
+				conn.WriteToUDP(hdr, from) //nolint:errcheck
+				for seq := range uint8(dstar.MaxSeq + 1) {
+					if seq == 3 || seq == 4 {
+						continue // lost
+					}
+					conn.WriteToUDP(encodeVoice(sid, dstar.DVFrame{Seq: seq}), from) //nolint:errcheck
+				}
+			}
+		}
+	}()
+
+	c := New()
+	port := uint16(conn.LocalAddr().(*net.UDPAddr).Port)
+	if err := c.Connect(protocol.Config{Host: "127.0.0.1", Port: port, Module: 'C', MyCall: "N0CALL  "}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer c.Disconnect() //nolint:errcheck
+
+	// 19 frames and a keepalive received, 2 frames lost.
+	deadline := time.Now().Add(2 * time.Second)
+	var s linkstats.Snapshot
+	for time.Now().Before(deadline) {
+		if s = c.LinkStats(); s.Expected >= 22 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s.Expected != 22 {
+		t.Fatalf("Expected = %d, want 22 (%+v)", s.Expected, s)
+	}
+	if lost := int(s.Loss*float64(s.Expected) + 0.5); lost != 2 {
+		t.Errorf("lost %d, want 2", lost)
+	}
+	if s.Quality != linkstats.Poor {
+		t.Errorf("quality %v, want Poor (2 of 22 ≈ 9%%)", s.Quality)
 	}
 }

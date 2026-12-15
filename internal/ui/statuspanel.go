@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/S7R4nG3/refconnect/internal/heard"
+	"github.com/S7R4nG3/refconnect/internal/linkstats"
 )
 
 // buildStatusPanel returns the link status, with backlit RX/TX lights on
@@ -51,6 +52,8 @@ func buildStatusPanel(a *App) fyne.CanvasObject {
 		container.NewVBox(container.New(layout.NewCustomPaddedLayout(top, 0, 0, 0), lights)),
 		linkRich)
 
+	health := newLinkHealth(a.overlay)
+
 	table := newHeardTable()
 	a.heard.OnChange = func() {
 		rows := a.heard.Rows()
@@ -61,12 +64,17 @@ func buildStatusPanel(a *App) fyne.CanvasObject {
 	pad := theme.InnerPadding()
 	tableInset := container.New(layout.NewCustomPaddedLayout(0, theme.Padding(), pad, pad), table)
 
+	header := container.NewVBox(widget.NewLabel("Status"), linkRow, health, widget.NewLabel("Last Heard"))
 	// The table takes any extra height, showing more stations.
-	return container.NewBorder(
-		container.NewVBox(widget.NewLabel("Status"), linkRow, widget.NewLabel("Last Heard")),
-		nil, nil, nil,
-		tableInset,
-	)
+	panel := container.NewBorder(header, nil, nil, nil, tableInset)
+	a.onLinkStats = func(s linkstats.Snapshot) {
+		shown, height := health.Visible(), health.MinSize().Height
+		health.set(s)
+		if health.Visible() != shown || health.MinSize().Height != height {
+			panel.Refresh() // make room for it (wrapped text too), or close the gap
+		}
+	}
+	return panel
 }
 
 // colorNameRX is the blue of the RX light and of network stations still
@@ -91,6 +99,8 @@ func statusColor(th fyne.Theme, n fyne.ThemeColorName, v fyne.ThemeVariant) colo
 		return rxBlue
 	case colorNameOnRX:
 		return onRXBlue
+	case colorNameFair:
+		return fairYellow
 	}
 	return th.Color(n, v)
 }
