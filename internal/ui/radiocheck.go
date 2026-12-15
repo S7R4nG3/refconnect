@@ -6,7 +6,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/S7R4nG3/refconnect/internal/router"
+	"github.com/S7R4nG3/refconnect/internal/session"
 )
 
 // Radio Check is only offered while disconnected: it opens the radio itself
@@ -23,11 +23,11 @@ const (
 	checkPlaying   = "playing"
 )
 
-// checkStates maps the router's Radio Check events to button states.
-var checkStates = map[router.CheckState]string{
-	router.CheckRecording: checkRecording,
-	router.CheckPlaying:   checkPlaying,
-	router.CheckDone:      checkIdle,
+// checkStates maps the session's Radio Check states to button states.
+var checkStates = map[session.CheckState]string{
+	session.CheckArmed:     checkArmed,
+	session.CheckRecording: checkRecording,
+	session.CheckPlaying:   checkPlaying,
 }
 
 // setRadioCheck updates the Radio Check button state (safe from any goroutine).
@@ -35,23 +35,17 @@ func (a *App) setRadioCheck(state string) {
 	fyne.Do(func() { a.radioCheck.Set(state) }) //nolint:errcheck
 }
 
-// takeRadioCheck is the router's Config.RadioCheck: it reports whether a
-// Radio Check is armed, and disarms it.
-func (a *App) takeRadioCheck() bool {
-	return a.radioCheckArmed.CompareAndSwap(true, false)
-}
-
-// onRadioCheckEvent handles a router Radio Check event; called off the UI
-// thread. A finished check closes the radio it opened.
-func (a *App) onRadioCheckEvent(evt router.Event) {
-	if evt.Note != "" {
-		a.appendLog(evt.Note)
-	}
-	if evt.Check == router.CheckDone {
-		go a.endRadioCheck("")
+// onRadioCheck shows the session's Radio Check progress; called off the UI
+// thread. A check that has ended (finished, failed or cancelled) closes the
+// radio it opened.
+func (a *App) onRadioCheck(state session.CheckState) {
+	if state == session.CheckIdle {
+		if a.radioCheckSession.Load() {
+			go a.endRadioCheck("")
+		}
 		return
 	}
-	a.setRadioCheck(checkStates[evt.Check])
+	a.setRadioCheck(checkStates[state])
 }
 
 // startRadioCheck opens the selected radio and arms a Radio Check.
@@ -66,23 +60,23 @@ func (a *App) startRadioCheck() {
 	}
 	a.radioCheck.Set(checkOpening) //nolint:errcheck
 	go func() {
-		a.openRadio(port)
-		if a.radio == nil || !a.radio.IsOpen() {
+		if !a.openRadio(port) {
 			a.setRadioCheck(checkIdle) // openRadio logged why
 			return
 		}
 		a.radioCheckSession.Store(true)
-		a.radioCheckArmed.Store(true)
-		a.setRadioCheck(checkArmed)
-		a.appendLog("Radio Check armed: key up and talk. Your transmission plays back on your radio as soon as you unkey.")
+		// The session logs the instructions and reports CheckArmed.
+		if err := a.sess.ArmRadioCheck(); err != nil {
+			a.endRadioCheck("Radio Check: " + err.Error())
+		}
 	}()
 }
 
 // endRadioCheck disarms Radio Check and closes the radio it opened, logging
 // msg if set. Safe to call when no check is running.
 func (a *App) endRadioCheck(msg string) {
-	a.radioCheckArmed.Store(false)
 	if a.radioCheckSession.CompareAndSwap(true, false) {
+		a.sess.CancelRadioCheck()
 		a.closeRadio()
 	}
 	a.setRadioCheck(checkIdle)

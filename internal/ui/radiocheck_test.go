@@ -11,18 +11,31 @@ import (
 
 	"github.com/S7R4nG3/refconnect/internal/config"
 	"github.com/S7R4nG3/refconnect/internal/radio"
+	"github.com/S7R4nG3/refconnect/internal/session"
 )
 
 func newRadioCheckApp(t *testing.T) *App {
 	t.Helper()
 	test.NewTempApp(t)
-	return &App{
+	a := &App{
 		cfg:        config.Default(),
 		logLines:   binding.NewStringList(),
 		radioInUse: binding.NewBool(),
 		radioCheck: binding.NewString(),
 		linkActive: binding.NewBool(),
+		linkState:  binding.NewString(),
+		rxActive:   binding.NewBool(),
+		txActive:   binding.NewBool(),
 	}
+	a.sess = session.New(appListener{a}, session.Options{})
+	return a
+}
+
+// checkState reads the Radio Check button state on the UI thread.
+func checkState(a *App) string {
+	var state string
+	fyne.DoAndWait(func() { state, _ = a.radioCheck.Get() })
+	return state
 }
 
 // waitFor polls cond until it holds or a second passes.
@@ -59,31 +72,27 @@ func TestRadioCheckOnlyWhileDisconnected(t *testing.T) {
 func TestRadioCheckCancelClosesItsRadio(t *testing.T) {
 	a := newRadioCheckApp(t)
 	btn := buildRadioCheckButton(a)
-	a.radio = radio.NewMockRadio()
+	r := radio.NewMockRadio()
+	if err := r.Open(radio.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.sess.AttachRadio(r, "mock"); err != nil {
+		t.Fatal(err)
+	}
 	a.radioCheckSession.Store(true)
-	a.radioCheckArmed.Store(true)
-	a.radioCheck.Set(checkArmed) //nolint:errcheck
+	if err := a.sess.ArmRadioCheck(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the check to arm", func() bool { return checkState(a) == checkArmed })
 	if btn.Disabled() || btn.Importance != widget.HighImportance {
 		t.Fatalf("armed button: disabled=%v importance=%v", btn.Disabled(), btn.Importance)
 	}
 
 	test.Tap(btn)
-	waitFor(t, "Radio Check to end", func() bool {
-		var state string
-		fyne.DoAndWait(func() { state, _ = a.radioCheck.Get() })
-		return state == checkIdle
-	})
-	if a.radio != nil || a.radioCheckSession.Load() || a.radioCheckArmed.Load() {
-		t.Fatalf("after cancel: radio=%v session=%v armed=%v, want radio closed and disarmed",
-			a.radio, a.radioCheckSession.Load(), a.radioCheckArmed.Load())
-	}
-}
-
-func TestRadioCheckArmIsTakenOnce(t *testing.T) {
-	a := newRadioCheckApp(t)
-	a.radioCheckArmed.Store(true)
-	if !a.takeRadioCheck() || a.takeRadioCheck() {
-		t.Fatal("takeRadioCheck should report an armed check exactly once")
+	waitFor(t, "Radio Check to end", func() bool { return checkState(a) == checkIdle })
+	if a.sess.RadioOpen() || a.radioCheckSession.Load() || r.IsOpen() {
+		t.Fatalf("after cancel: session radio open=%v, check session=%v, mock open=%v; want all false",
+			a.sess.RadioOpen(), a.radioCheckSession.Load(), r.IsOpen())
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/S7R4nG3/refconnect/internal/aprs"
-	"github.com/S7R4nG3/refconnect/internal/beacon"
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 	"github.com/S7R4nG3/refconnect/internal/radio"
@@ -59,10 +58,6 @@ const noteStreamResumed = "Reflector audio from %s paused for %.1fs mid-transmis
 
 // Config controls router behaviour.
 type Config struct {
-	// DropTXWhenDisconnected silently drops outbound frames when the reflector
-	// link is not in StateConnected.
-	DropTXWhenDisconnected bool
-
 	// MyCall is the local 8-char callsign with module suffix (e.g. "KR4GCQ D").
 	// Used to rewrite RPT1 in outbound headers.
 	MyCall string
@@ -112,31 +107,16 @@ type Router struct {
 	reflector protocol.Reflector
 	cfg       Config
 
-	eventCh      chan Event
-	stopCh       chan struct{}
-	wg           sync.WaitGroup // tracks txLoop + rxLoop
-	once         sync.Once
-	txFrameCount int // diagnostic counter for TX voice frames per transmission
-
-	// txMu serializes user-voice TX (txLoop) against synthetic beacon TX
-	// (SendBeacon). It is held from header through End-of-stream so beacons
-	// never interleave mid-transmission.
-	txMu   sync.Mutex
-	txBusy bool
+	eventCh chan Event
+	stopCh  chan struct{}
+	wg      sync.WaitGroup // tracks txLoop + rxLoop
+	once    sync.Once
 
 	// gps caches the last GPS fix extracted from the radio's outbound
 	// slow-data stream. Populated whenever the user keys up a radio with
 	// GPS data enabled.
 	gps     *aprs.Cache
 	dprsDec dstar.DPRSDecoder
-
-	// slowDump accumulates the descrambled slow-data payload of the current
-	// transmission for diagnostics. Dumped (as hex + printable ASCII) at
-	// end-of-stream when no GPS fix was decoded, so we can see exactly what
-	// the radio embedded — a $$CRC sentence, raw NMEA, a text message, or
-	// nothing. Reset on each header.
-	slowDump     []byte
-	gotFixThisTX bool
 
 	// RX transmission state, owned by rxLoop.
 	rxHeaderDelivered bool           // this transmission's header reached the radio
@@ -200,17 +180,6 @@ func New(r radio.RadioInterface, ref protocol.Reflector, cfg Config) *Router {
 // slow-data stream. Callers should only read from the returned cache.
 func (rt *Router) GPS() *aprs.Cache { return rt.gps }
 
-// SendBeacon synthesises a DPRS transmission and writes it to the
-// reflector. It blocks until the current user voice transmission (if any)
-// completes so frames never interleave. Returns the DVHeader that was
-// sent (for ircDDB announcement) and any error.
-func (rt *Router) SendBeacon(dprsSentence string) (dstar.DVHeader, error) {
-	rt.txMu.Lock()
-	defer rt.txMu.Unlock()
-	rpt1, rpt2 := rt.linkRepeaters()
-	return beacon.Send(rt.reflector, rt.cfg.MyCall, rpt1, rpt2, dprsSentence)
-}
-
 // linkRepeaters returns the RPT1/RPT2 the link target accepts:
 //   - reflector, or repeater over DCS: MyCall / target+module ("KR4GCQ D" / "REF001 C")
 //   - repeater over DExtra: target+module / target+'G' ("W4ABC  B" / "W4ABC  G")
@@ -238,12 +207,10 @@ func withModule(call string, mod byte) string {
 	return string(b)
 }
 
-// txAllowed reports whether the radio's transmissions can go to the reflector.
+// txAllowed reports whether the radio's transmissions can go to the
+// reflector: only while it is linked.
 func (rt *Router) txAllowed() bool {
-	if rt.reflector == nil {
-		return false
-	}
-	return !rt.cfg.DropTXWhenDisconnected || rt.reflector.State() == protocol.StateConnected
+	return rt.reflector != nil && rt.reflector.State() == protocol.StateConnected
 }
 
 // Events returns the channel of routing events consumed by the UI.
@@ -316,17 +283,12 @@ func commandNote(urcall string) string {
 
 // txLoop reads from the radio and forwards to the reflector (TX path).
 // It also sniffs slow-data for DPRS position reports and feeds them into
-// the shared GPS cache, and holds txMu across a full transmission so
-// synthetic beacons can't interleave.
+// the shared GPS cache.
 func (rt *Router) txLoop() {
 	defer rt.wg.Done()
 	for {
 		select {
 		case <-rt.stopCh:
-			if rt.txBusy {
-				rt.txMu.Unlock()
-				rt.txBusy = false
-			}
 			rt.discardCheck()
 			return
 		case <-rt.check.idleC():
@@ -343,29 +305,17 @@ func (rt *Router) txLoop() {
 				rt.discardCheck()
 			}
 			if rt.cfg.RadioCheck != nil && rt.cfg.RadioCheck() {
-				if rt.txBusy { // the last transmission never ended
-					rt.txMu.Unlock()
-					rt.txBusy = false
-				}
 				rt.startCheck(hdr)
 				continue
 			}
 			if !rt.txAllowed() {
 				continue
 			}
-			// Claim the TX path for the duration of this transmission.
-			if !rt.txBusy {
-				rt.txMu.Lock()
-				rt.txBusy = true
-			}
 			rt.dprsDec.Reset()
-			rt.slowDump = rt.slowDump[:0]
-			rt.gotFixThisTX = false
 			rt.txTextSent, rt.txGPS = [4]bool{}, gpsNone
 			rt.txHidePos = rt.cfg.HidePosition != nil && rt.cfg.HidePosition()
 			rt.txDPRS, rt.txDPRSIdx, rt.txDPRSLogged = nil, 0, false
 			rt.txPendingSeq = 0
-			rt.txFrameCount = 0
 			var note string
 			if rt.cfg.MyCall != "" && isGatewayCommand(hdr.YourCall) {
 				note = commandNote(hdr.YourCall)
@@ -393,34 +343,7 @@ func (rt *Router) txLoop() {
 				continue
 			}
 			if !rt.txAllowed() {
-				// Link went down mid-transmission: drop this frame, but still
-				// release the TX claim at end-of-stream. Otherwise txMu stays
-				// locked forever and every subsequent SendBeacon blocks.
-				if frm.End && rt.txBusy {
-					rt.txFrameCount = 0
-					rt.txMu.Unlock()
-					rt.txBusy = false
-				}
-				continue
-			}
-			rt.txFrameCount++
-			if rt.txFrameCount == 1 {
-				log.Printf("router: first TX voice frame (seq=%d)", frm.Seq)
-			}
-			// Diagnostic: dump the raw slow-data bytes for the first superframe
-			// of each transmission. The scrambler in dstar/slowdata.go is now
-			// verified against the ground-truth pcaps (key 70 4F 93), so decode
-			// below should work; keep this log until radio GPS is confirmed
-			// on-air, then gate it behind a debug flag or remove (see GPS.md).
-			if rt.txFrameCount <= dstar.MaxSeq+1 {
-				log.Printf("router: TX slow-data seq=%2d raw=% 02X", frm.Seq, frm.SlowData)
-			}
-			// Accumulate the descrambled slow-data payload across the whole
-			// transmission so end-of-stream can show what the radio embedded
-			// (see slowDump). Sync frames carry no payload — skip them.
-			if frm.SlowData != dstar.SyncSlowData {
-				d := dstar.ScrambleSlowData(frm.SlowData, 1) // constant-key descramble
-				rt.slowDump = append(rt.slowDump, d[:]...)
+				continue // link went down mid-transmission
 			}
 			// Sniff slow-data for DPRS sentences before forwarding.
 			for _, sentence := range rt.dprsDec.Feed(frm.SlowData, frm.Seq) {
@@ -428,47 +351,16 @@ func (rt *Router) txLoop() {
 			}
 			frm.SlowData = rt.txSlowData(frm)
 			if frm.End {
-				log.Printf("router: TX end-of-stream (seq=%d, total frames=%d)", frm.Seq, rt.txFrameCount)
-				// If nothing decoded, dump the whole descrambled slow-data
-				// payload so we can see what the radio actually embedded
-				// (a $$CRC sentence, raw NMEA, a text message, or idle fill).
-				if !rt.gotFixThisTX && len(rt.slowDump) > 0 {
-					log.Printf("router: no GPS decoded this TX — descrambled slow-data (%d bytes):\n  ascii: %q\n  hex:   % 02X",
-						len(rt.slowDump), printableASCII(rt.slowDump), rt.slowDump)
-				}
-				rt.txFrameCount = 0
+				log.Printf("router: TX end-of-stream (seq=%d)", frm.Seq)
 			}
 			if err := rt.reflector.SendFrame(frm); err != nil {
 				rt.emit(Event{Direction: DirTX, Err: err})
-				if frm.End && rt.txBusy {
-					rt.txMu.Unlock()
-					rt.txBusy = false
-				}
 				continue
 			}
 			f := frm
 			rt.emit(Event{Direction: DirTX, Frame: &f})
-			if frm.End && rt.txBusy {
-				rt.txMu.Unlock()
-				rt.txBusy = false
-			}
 		}
 	}
-}
-
-// printableASCII renders a byte slice for logging, replacing non-printable
-// bytes with '.' so a slow-data dump reads cleanly (e.g. "$$CRC..." or
-// "$GPRMC..." stand out amid idle fill).
-func printableASCII(b []byte) string {
-	out := make([]byte, len(b))
-	for i, c := range b {
-		if c >= 0x20 && c < 0x7f {
-			out[i] = c
-		} else {
-			out[i] = '.'
-		}
-	}
-	return string(out)
 }
 
 // gpsSource records whose GPS data a transmission carries, so the radio's
@@ -595,7 +487,6 @@ func (rt *Router) handleDPRSSentence(sentence string) {
 		return
 	}
 	rt.gps.Set(pos)
-	rt.gotFixThisTX = true
 	log.Printf("router: GPS fix from radio: %.5f, %.5f", pos.Lat, pos.Lon)
 }
 

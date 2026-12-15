@@ -55,11 +55,10 @@ func buildStatusPanel(a *App) fyne.CanvasObject {
 	health := newLinkHealth(a.overlay)
 
 	table := newHeardTable()
-	a.heard.OnChange = func() {
-		rows := a.heard.Rows()
-		fyne.Do(func() { table.setRows(rows) })
+	a.onHeard = table.setRows
+	if a.sess != nil {
+		table.setRows(a.sess.HeardRows())
 	}
-	table.setRows(a.heard.Rows())
 	// Inset to line up with the labels' text.
 	pad := theme.InnerPadding()
 	tableInset := container.New(layout.NewCustomPaddedLayout(0, theme.Padding(), pad, pad), table)

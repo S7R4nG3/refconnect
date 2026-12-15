@@ -681,12 +681,6 @@ func (m *MMDVMRadio) SendFrame(f dstar.DVFrame) error {
 func (m *MMDVMRadio) RxHeaders() <-chan dstar.DVHeader { return m.hdrCh }
 func (m *MMDVMRadio) RxFrames() <-chan dstar.DVFrame   { return m.frmCh }
 
-// PTT is a no-op for MMDVM — the modem handles TX/RX state transitions
-// based on data flow (sending header starts TX, EOT ends it).
-func (m *MMDVMRadio) PTT(bool) error {
-	return nil
-}
-
 // readLoop runs in a background goroutine, reading MMDVM frames and
 // dispatching D-STAR headers/voice to the RX channels.
 func (m *MMDVMRadio) readLoop(port mmdvmConn, stop <-chan struct{}) {

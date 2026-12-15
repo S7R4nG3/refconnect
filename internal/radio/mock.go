@@ -13,7 +13,6 @@ import (
 type MockRadio struct {
 	mu    sync.Mutex
 	open  bool
-	ptt   bool
 	hdrCh chan dstar.DVHeader
 	frmCh chan dstar.DVFrame
 
@@ -84,10 +83,3 @@ func (m *MockRadio) SendFrame(f dstar.DVFrame) error {
 
 func (m *MockRadio) RxHeaders() <-chan dstar.DVHeader { return m.hdrCh }
 func (m *MockRadio) RxFrames() <-chan dstar.DVFrame   { return m.frmCh }
-
-func (m *MockRadio) PTT(on bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.ptt = on
-	return nil
-}

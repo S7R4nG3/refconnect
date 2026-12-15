@@ -173,7 +173,6 @@ func (c *Client) SendHeader(hdr dstar.DVHeader) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("dextra: TX header packet (%d bytes):\n%s", len(pkt), hex.Dump(pkt))
 	// Send header twice for UDP reliability.
 	for i := 0; i < 2; i++ {
 		if _, err = conn.WriteToUDP(pkt, addr); err != nil {

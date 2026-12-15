@@ -36,7 +36,7 @@ func TestStatusPanelLinkHealth(t *testing.T) {
 		t.Fatal("indicator visible before any link")
 	}
 
-	a.refreshLinkStats() // no reflector
+	a.onLinkStats(linkstats.Snapshot{}) // no link
 	if h.Visible() {
 		t.Fatal("indicator visible with no reflector")
 	}

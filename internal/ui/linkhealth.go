@@ -2,7 +2,6 @@ package ui
 
 import (
 	"image/color"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -13,7 +12,6 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/S7R4nG3/refconnect/internal/linkstats"
-	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
 
 // colorNameFair is the yellow of a Fair link. The theme has green (success),
@@ -131,27 +129,4 @@ func (r *linkHealthRenderer) Refresh() {
 		},
 	}
 	h.text.Refresh()
-}
-
-// pollLinkStats refreshes the link quality indicator once a second for the
-// life of the app.
-func (a *App) pollLinkStats() {
-	t := time.NewTicker(time.Second)
-	defer t.Stop()
-	for range t.C {
-		fyne.Do(a.refreshLinkStats)
-	}
-}
-
-// refreshLinkStats passes the link's health to the status panel, or an
-// Unknown snapshot (hiding the indicator) while there's no link. Call on the
-// UI thread, which owns a.reflector.
-func (a *App) refreshLinkStats() {
-	var s linkstats.Snapshot
-	if r, ok := a.reflector.(linkstats.Reporter); ok && a.reflector.State() != protocol.StateDisconnected {
-		s = r.LinkStats()
-	}
-	if a.onLinkStats != nil {
-		a.onLinkStats(s)
-	}
 }

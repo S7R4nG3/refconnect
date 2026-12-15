@@ -221,7 +221,7 @@ func TestRadioCheckHoldsReflectorAudio(t *testing.T) {
 
 func TestNoReflectorDropsTransmission(t *testing.T) {
 	rad := newRecRadio()
-	rt := New(rad, nil, Config{DropTXWhenDisconnected: true})
+	rt := New(rad, nil, Config{})
 	rt.Start()
 	t.Cleanup(rt.Stop)
 

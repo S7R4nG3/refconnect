@@ -665,6 +665,10 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 			a.appendLog("Please complete reflector fields before connecting.")
 			return
 		}
+		if err := a.linkConfig(entry).Validate(); err != nil {
+			a.appendLog("Can't connect: " + err.Error())
+			return
+		}
 		a.cfg.LastUsedReflector = entry.Name
 		for i := range a.cfg.Reflectors {
 			if a.cfg.Reflectors[i].Name == entry.Name {
@@ -680,15 +684,22 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 		toggleBtn.Disable()
 		lockMode(true)
 		go func() {
-			a.openRadio(a.cfg.Radio.Port)
-			if a.radio == nil || !a.radio.IsOpen() {
+			fail := func() {
 				fyne.Do(func() {
 					toggleBtn.Enable()
 					lockMode(false)
 				})
+			}
+			if !a.openRadio(a.cfg.Radio.Port) {
+				fail() // openRadio logged why
 				return
 			}
-			a.connect(entry)
+			if err := a.connect(entry); err != nil {
+				a.appendLog("Can't connect: " + err.Error())
+				a.closeRadio()
+				fail()
+				return
+			}
 			connected.Store(true)
 			fyne.Do(func() {
 				toggleBtn.SetText("Disconnect")

@@ -171,10 +171,6 @@ func (r *SerialRadio) SendFrame(f dstar.DVFrame) error {
 func (r *SerialRadio) RxHeaders() <-chan dstar.DVHeader { return r.hdrCh }
 func (r *SerialRadio) RxFrames() <-chan dstar.DVFrame   { return r.frmCh }
 
-func (r *SerialRadio) PTT(on bool) error {
-	return nil
-}
-
 // readLoop runs in a background goroutine, parsing DV Gateway Terminal frames
 // and dispatching headers and voice frames to their respective channels.
 func (r *SerialRadio) readLoop() {

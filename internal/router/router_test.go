@@ -43,7 +43,6 @@ func (r *fakeRadio) SendFrame(dstar.DVFrame) error {
 }
 func (r *fakeRadio) RxHeaders() <-chan dstar.DVHeader { return r.hdrCh }
 func (r *fakeRadio) RxFrames() <-chan dstar.DVFrame   { return r.frmCh }
-func (r *fakeRadio) PTT(bool) error                   { return nil }
 
 func (r *fakeRadio) headerCount() int { r.mu.Lock(); defer r.mu.Unlock(); return r.headers }
 

@@ -1,3 +1,5 @@
+// Package xlx looks up XLX reflectors in the XLX central registry. XLX
+// reflectors themselves are linked with DExtra (internal/protocol/dextra).
 package xlx
 
 import (

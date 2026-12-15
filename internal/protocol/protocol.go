@@ -10,8 +10,10 @@ type Protocol string
 const (
 	ProtoDExtra Protocol = "DExtra"
 	ProtoDPlus  Protocol = "DPlus"
-	ProtoXLX    Protocol = "XLX"
-	ProtoDCS    Protocol = "DCS"
+	// ProtoXLX is a legacy name from early configs: XLX reflectors are
+	// linked with DExtra, which is what it connects with.
+	ProtoXLX Protocol = "XLX"
+	ProtoDCS Protocol = "DCS"
 )
 
 // Config holds the parameters needed to connect to a reflector.

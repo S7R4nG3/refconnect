@@ -488,8 +488,8 @@ func TestDisconnectDuringBusyWait(t *testing.T) {
 
 func TestLinkConfigValidate(t *testing.T) {
 	good := LinkConfig{Protocol: "DExtra", Host: "xrf757.openquad.net", Port: 30001, Module: "C", TargetCall: "XRF757", Callsign: "KR4GCQ", Suffix: "D"}
-	if lk, err := good.validate(); err != nil || lk.name != "XRF757 C" {
-		t.Fatalf("valid config: name %q, err %v", lk.name, err)
+	if err := good.Check(); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
 	}
 	for name, mut := range map[string]func(*LinkConfig){
 		"protocol": func(c *LinkConfig) { c.Protocol = "Foo" },

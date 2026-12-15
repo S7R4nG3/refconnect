@@ -5,8 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,15 +17,10 @@ import (
 	"github.com/S7R4nG3/refconnect/internal/aprs"
 	"github.com/S7R4nG3/refconnect/internal/config"
 	"github.com/S7R4nG3/refconnect/internal/heard"
-	"github.com/S7R4nG3/refconnect/internal/ircddb"
 	"github.com/S7R4nG3/refconnect/internal/linkstats"
-	"github.com/S7R4nG3/refconnect/internal/protocol"
-	"github.com/S7R4nG3/refconnect/internal/protocol/dcs"
-	"github.com/S7R4nG3/refconnect/internal/protocol/dextra"
-	"github.com/S7R4nG3/refconnect/internal/protocol/dplus"
 	"github.com/S7R4nG3/refconnect/internal/protocol/xlx"
 	"github.com/S7R4nG3/refconnect/internal/radio"
-	"github.com/S7R4nG3/refconnect/internal/router"
+	"github.com/S7R4nG3/refconnect/internal/session"
 	"github.com/S7R4nG3/refconnect/internal/wakelock"
 )
 
@@ -38,14 +31,10 @@ type App struct {
 	cfg     *config.Config
 	version string // running release tag, e.g. "v0.12.0"
 
-	radio           radio.RadioInterface
-	reflector       protocol.Reflector
-	reflectorModule byte   // target module on the reflector (e.g. 'C')
-	reflectorCall   string // reflector D-STAR callsign (e.g. "REF001")
-	repeaterLink    bool   // reflectorCall is a repeater's (e.g. "W4ABC")
-	linkProtocol    protocol.Protocol
-	rt              *router.Router
-	irc             *ircddb.Client
+	// sess runs the radio and the reflector link: the router, ircDDB,
+	// Last Heard and Radio Check (shared with the Android app). It reports
+	// through appListener. nil in tests that build a single panel.
+	sess *session.Session
 
 	// radioBusy is set while the radio is opening or open, pausing the
 	// background port scanner so its probes never touch a live port.
@@ -80,19 +69,17 @@ type App struct {
 	// buildStatusPanel, called on the UI thread (see linkhealth.go).
 	onLinkStats func(linkstats.Snapshot)
 
-	// heard is the Last Heard list shown in the status panel.
-	heard heard.List
+	// onHeard shows the Last Heard list in the status panel; set by
+	// buildStatusPanel, called on the UI thread.
+	onHeard func([]heard.Row)
 
 	// linkActive is set from Connect until Disconnect (connect panel);
 	// Radio Check is only offered while it is false.
 	linkActive binding.Bool
 
 	// radioCheck is the Radio Check button's state (see radiocheck.go);
-	// radioCheckArmed is set while armed, and taken by the router at the
-	// next transmission's header; radioCheckSession is set while the radio
-	// is open for a Radio Check.
+	// radioCheckSession is set while the radio is open for a Radio Check.
 	radioCheck        binding.String
-	radioCheckArmed   atomic.Bool
 	radioCheckSession atomic.Bool
 
 	// APRS beacon lifecycle. The ticker runs while a reflector is connected
@@ -102,7 +89,7 @@ type App struct {
 	aprsIS     *aprs.APRSISClient
 
 	// wake prevents the host from sleeping while a reflector link is up.
-	// Held between connect() and disconnect().
+	// Taken when the link comes up, released by disconnect(); UI thread only.
 	wake wakelock.Lock
 
 	theme *refconnectTheme
@@ -133,6 +120,7 @@ func Run(cfg *config.Config, version string) {
 		radioCheck:  binding.NewString(),
 		linkActive:  binding.NewBool(),
 	}
+	a.sess = a.newSession()
 	a.fyneApp = app.NewWithID("org.refconnect.refconnect")
 
 	// Set initial binding values and register listeners after the app is
@@ -151,8 +139,8 @@ func Run(cfg *config.Config, version string) {
 				// (e.g. the user toggled APRS on mid-session). At app startup
 				// nothing is connected yet, so starting here would fire the
 				// send_on_connect beacon before a router exists and abort it;
-				// connect() starts the loop once the reflector is up instead.
-				if a.reflector != nil && a.reflector.State() == protocol.StateConnected {
+				// onLinked starts the loop once the reflector is up instead.
+				if a.sess.Linked() {
 					a.startAPRS()
 				}
 			} else {
@@ -160,7 +148,6 @@ func Run(cfg *config.Config, version string) {
 			}
 		}))
 		go a.checkForUpdate()
-		go a.pollLinkStats()
 	})
 
 	a.theme = newRefconnectTheme(cfg.UI.Theme)
@@ -180,6 +167,35 @@ func Run(cfg *config.Config, version string) {
 	a.win.ShowAndRun()
 }
 
+// newSession returns the session that runs the radio and link, reporting
+// to this App.
+func (a *App) newSession() *session.Session {
+	return session.New(appListener{a}, session.Options{
+		// With APRS enabled, transmissions carry the position as DPRS so the
+		// reflector dashboard shows a map pin, without a separate beacon
+		// transmission (which would appear twice in Last Heard).
+		DPRS: func(gps *aprs.Cache) (string, bool) {
+			if on, _ := a.aprsEnabled.Get(); !on {
+				return "", false
+			}
+			tnc2, _, _, ok := a.aprsPacket(gps)
+			return tnc2, ok
+		},
+		// With APRS disabled, no position leaves the station, including
+		// the radio's own GPS (an IC-705 with GPS TX on embeds it).
+		HidePosition: func() bool {
+			on, _ := a.aprsEnabled.Get()
+			return !on
+		},
+		// After a failed link to an XLX reflector, suggest its address in
+		// the XLX registry (a proxied hostname may drop its UDP traffic).
+		XLXOrigin: func(ctx context.Context, name string) (string, error) {
+			rec, err := xlx.LookupOrigin(ctx, name)
+			return rec.LastIP, err
+		},
+	})
+}
+
 // appendLog adds a timestamped line to the log binding (safe from any goroutine).
 func (a *App) appendLog(msg string) {
 	line := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), msg)
@@ -197,182 +213,59 @@ func (a *App) appendLog(msg string) {
 	})
 }
 
-// connect establishes a reflector link using the current UI settings.
-func (a *App) connect(entry config.ReflectorEntry) {
-	var ref protocol.Reflector
-	switch protocol.Protocol(entry.Protocol) {
-	case protocol.ProtoDExtra:
-		ref = dextra.New()
-	case protocol.ProtoDPlus:
-		ref = dplus.New()
-	case protocol.ProtoXLX:
-		ref = xlx.New()
-	case protocol.ProtoDCS:
-		ref = dcs.New()
-	default:
-		a.appendLog("Unknown protocol: " + entry.Protocol)
-		return
+// linkConfig is the session's form of a saved reflector or repeater entry,
+// with the station's callsign.
+func (a *App) linkConfig(entry config.ReflectorEntry) session.LinkConfig {
+	// The reflector's callsign is its entry name without the module
+	// ("REF001 C" → "REF001"); a repeater's is saved separately.
+	target := strings.TrimRight(strings.TrimSuffix(entry.Name, " "+entry.Module), " ")
+	if entry.RepeaterCall != "" {
+		target = entry.RepeaterCall
 	}
-	a.reflector = ref
-
-	myCall := config.GatewayCall(a.cfg.Callsign, a.cfg.CallsignSuffix)
-
-	// Restart ircDDB if the callsign changed so the new callsign gets registered.
-	ircRestarted := false
-	if a.irc == nil || a.irc.Nick() != ircddb.New(myCall).Nick() {
-		if a.irc != nil {
-			a.irc.Stop()
-		}
-		a.irc = ircddb.New(myCall)
-		a.irc.Start()
-		ircRestarted = true
-		go func() {
-			for evt := range a.irc.Events() {
-				a.appendLog("ircDDB: " + evt.Message)
-			}
-		}()
+	return session.LinkConfig{
+		Name:       entry.Name,
+		Protocol:   entry.Protocol,
+		Host:       entry.Host,
+		Port:       int(entry.Port),
+		Module:     entry.Module,
+		TargetCall: target,
+		Repeater:   entry.RepeaterCall != "",
+		Callsign:   a.cfg.Callsign,
+		Suffix:     a.cfg.CallsignSuffix,
 	}
-
-	a.reflectorModule = entry.Module[0]
-	// Extract reflector callsign from entry name (e.g. "REF001 C" → "REF001").
-	a.reflectorCall = strings.TrimRight(strings.TrimSuffix(entry.Name, " "+entry.Module), " ")
-	a.repeaterLink = entry.RepeaterCall != ""
-	if a.repeaterLink {
-		a.reflectorCall = strings.ToUpper(strings.TrimSpace(entry.RepeaterCall))
-	}
-	a.linkProtocol = protocol.Protocol(entry.Protocol)
-
-	cfg := protocol.Config{
-		Host:     entry.Host,
-		Port:     entry.Port,
-		Module:   entry.Module[0],
-		MyCall:   myCall,
-		Protocol: protocol.Protocol(entry.Protocol),
-	}
-	if a.repeaterLink {
-		cfg.TargetCall = a.reflectorCall
-	}
-
-	a.appendLog(fmt.Sprintf("Connecting to %s (%s:%d module %s) via %s…",
-		entry.Name, entry.Host, entry.Port, entry.Module, entry.Protocol))
-	fyne.Do(func() { a.linkState.Set("Connecting…") }) //nolint:errcheck
-
-	irc := a.irc
-	go func() {
-		if ircRestarted && irc != nil {
-			if !irc.WaitRegistered(30 * time.Second) {
-				log.Printf("connect: ircDDB did not register within 30s, proceeding anyway")
-			}
-		}
-		if err := ref.Connect(cfg); err != nil {
-			log.Printf("connect: failed to %s: %v", entry.Host, err)
-			a.appendLog("Connect failed: " + err.Error())
-			fyne.Do(func() { a.linkState.Set("Error: " + err.Error()) }) //nolint:errcheck
-			a.suggestXLXOrigin(entry)
-			return
-		}
-		log.Printf("connect: linked to %s", entry.Host)
-		a.appendLog("Linked to " + entry.Name)
-		fyne.Do(func() { a.linkState.Set("Connected — " + entry.Name) }) //nolint:errcheck
-
-		// Keep the host awake for the duration of the link so the OS
-		// doesn't idle-sleep and drop reflector keepalives.
-		if a.wake == nil {
-			wl, err := wakelock.Acquire("RefConnect linked to " + entry.Name)
-			if err != nil {
-				a.appendLog("Wakelock unavailable: " + err.Error())
-			}
-			a.wake = wl
-		}
-
-		// If a radio is already open, start routing.
-		if a.radio != nil && a.radio.IsOpen() {
-			a.startRouter()
-		}
-
-		// Start the APRS beacon loop if the user has it enabled.
-		if a.cfg.APRS.Enabled {
-			a.startAPRS()
-		}
-
-		// Forward reflector events to the log.
-		go func() {
-			for evt := range ref.Events() {
-				a.appendLog(evt.Message)
-				fyne.Do(func() { a.linkState.Set(evt.State.String()) }) //nolint:errcheck
-			}
-		}()
-	}()
 }
 
-// suggestXLXOrigin runs after a failed connect to an XLX reflector. It queries
-// the XLX central registry for the reflector's real origin IP and, if that
-// differs from the address we just tried, tells the user how to reach it. A
-// proxied hostname (e.g. one fronted by Cloudflare) answers DNS but silently
-// drops the reflector's UDP traffic, so the registry IP is often the address
-// that actually works. This is advisory only — it does not retry.
-func (a *App) suggestXLXOrigin(entry config.ReflectorEntry) {
-	name := strings.ToUpper(strings.TrimSpace(a.reflectorCall))
-	if a.repeaterLink || !strings.HasPrefix(name, "XLX") {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	rec, err := xlx.LookupOrigin(ctx, name)
-	if err != nil {
-		log.Printf("connect: XLX registry lookup for %s failed: %v", name, err)
-		return
-	}
-
-	// Don't suggest an address we're already using — that would just be noise
-	// if the reflector is genuinely down or the origin IP itself is unreachable.
-	if sameHost(entry.Host, rec.LastIP) {
-		return
-	}
-
-	a.appendLog(fmt.Sprintf(
-		"%s may be behind a proxy — %q resolves in DNS but its UDP ports may be unreachable. "+
-			"Try setting the Host field to the reflector's registry IP: %s",
-		name, entry.Host, rec.LastIP))
-	// Surface the actionable suggestion in the link status too — a concise
-	// variant, since that field is far smaller than the log.
-	fyne.Do(func() { //nolint:errcheck
-		a.linkState.Set(fmt.Sprintf("Error: %s may be proxied — try Host %s", name, rec.LastIP))
-	})
+// connect starts linking to a reflector or repeater gateway; the session
+// reports progress through appListener.
+func (a *App) connect(entry config.ReflectorEntry) error {
+	return a.sess.Connect(a.linkConfig(entry))
 }
 
-// sameHost reports whether host is, or resolves to, the given IP. It lets
-// suggestXLXOrigin avoid recommending an address the user is already connected
-// through.
-func sameHost(host, ip string) bool {
-	if strings.TrimSpace(host) == ip {
-		return true
+// onLinked runs on the UI thread when the link comes up: it keeps the host
+// awake so the OS doesn't idle-sleep and drop reflector keepalives, and
+// starts the APRS beacon loop if enabled. A link reported up just before a
+// Disconnect is ignored.
+func (a *App) onLinked(status string) {
+	if !a.sess.Linked() {
+		return
 	}
-	addrs, err := net.LookupHost(host)
-	if err != nil {
-		return false
+	if a.wake == nil {
+		wl, err := wakelock.Acquire("RefConnect " + strings.TrimPrefix(status, "Connected — "))
+		if err != nil {
+			a.appendLog("Wakelock unavailable: " + err.Error())
+		}
+		a.wake = wl
 	}
-	return slices.Contains(addrs, ip)
+	if a.cfg.APRS.Enabled {
+		a.startAPRS()
+	}
 }
 
-// disconnect gracefully unlinks from the current reflector and de-registers from ircDDB.
+// disconnect unlinks from the reflector and stops what runs with the link.
+// Call on the UI thread.
 func (a *App) disconnect() {
 	a.stopAPRS()
-	if a.rt != nil {
-		a.rt.Stop()
-		a.rt = nil
-	}
-	if a.reflector != nil {
-		if err := a.reflector.Disconnect(); err != nil {
-			a.appendLog("Disconnect error: " + err.Error())
-		}
-		a.reflector = nil
-	}
-	if a.irc != nil {
-		a.irc.Stop()
-		a.irc = nil
-	}
+	a.sess.Disconnect()
 	if a.aprsIS != nil {
 		a.aprsIS.Close()
 		a.aprsIS = nil
@@ -381,15 +274,6 @@ func (a *App) disconnect() {
 		a.wake.Release()
 		a.wake = nil
 	}
-	fyne.Do(func() {
-		a.linkState.Set("Disconnected") //nolint:errcheck
-		a.rxActive.Set(false)           //nolint:errcheck
-		a.txActive.Set(false)           //nolint:errcheck
-		a.refreshLinkStats()
-	})
-	a.heard.EndAll(true)
-	a.heard.EndAll(false)
-	a.appendLog("Disconnected.")
 }
 
 // startAPRS begins a goroutine that sends a DPRS beacon on connect (if
@@ -444,15 +328,15 @@ func (a *App) startAPRS() {
 		poll := time.NewTicker(pollInterval)
 		defer poll.Stop()
 		for {
-			if rt := a.rt; rt != nil {
-				_, fixAt, hasFix := rt.GPS().Get()
+			if gps := a.sess.GPS(); gps != nil {
+				_, fixAt, hasFix := gps.Get()
 				now := time.Now()
 				newFix := hasFix && fixAt.After(lastFixAt)
 				havePosition := hasFix || a.cfg.APRS.HasStaticPosition()
 				// Fresh radio fix (throttled), or the periodic interval elapsed.
 				if (newFix && now.Sub(lastSentAt) >= minFixGap) ||
 					(havePosition && now.Sub(lastSentAt) >= interval) {
-					a.sendBeacon()
+					a.sendBeacon(gps)
 					lastSentAt = now
 					if hasFix {
 						lastFixAt = fixAt
@@ -480,10 +364,6 @@ func (a *App) stopAPRS() {
 	a.stopAPRSCh = nil
 }
 
-// sendBeacon constructs a DPRS position packet and transmits it via the
-// router (to the reflector) and via APRS-IS (to aprs.fi). Position comes
-// from the radio's GPS cache when available, falling back to the static
-// latitude/longitude in the config.
 // aprsPacket builds the TNC2 APRS position report for this station. The
 // position is the radio's cached GPS fix if there is one (fromRadio), else
 // the static position from config; ok is false if neither is available.
@@ -510,14 +390,12 @@ func (a *App) aprsPacket(gps *aprs.Cache) (tnc2 string, pos aprs.Position, fromR
 	return aprs.BuildPositionPacket(call, pos, symTable, symChar, a.cfg.APRS.Comment), pos, fromRadio, true
 }
 
-func (a *App) sendBeacon() {
+// sendBeacon sends this station's position to APRS-IS (aprs.fi): the
+// radio's latest fix in gps if there is one, else the static position from
+// the config.
+func (a *App) sendBeacon(gps *aprs.Cache) {
 	log.Printf("aprs: sendBeacon called")
-	if a.rt == nil {
-		log.Printf("aprs: sendBeacon aborted — no router")
-		return
-	}
-
-	tnc2, pos, fromRadio, ok := a.aprsPacket(a.rt.GPS())
+	tnc2, pos, fromRadio, ok := a.aprsPacket(gps)
 	switch {
 	case !ok:
 		log.Printf("aprs: no position available (no radio GPS fix, no static lat/lon in config)")
@@ -551,8 +429,10 @@ func (a *App) sendBeacon() {
 	a.appendLog(fmt.Sprintf("APRS position sent to aprs.fi (%.5f, %.5f).", pos.Lat, pos.Lon))
 }
 
-// openRadio opens the serial port for the radio.
-func (a *App) openRadio(portName string) {
+// openRadio opens the radio on the given serial port and hands it to the
+// session, reporting whether it opened. It blocks while the port opens, so
+// call it off the UI thread.
+func (a *App) openRadio(portName string) bool {
 	a.setRadioBusy(true)
 	var r radio.RadioInterface
 	if a.cfg.Radio.Protocol == "MMDVM" {
@@ -568,38 +448,30 @@ func (a *App) openRadio(portName string) {
 		}
 		r = sr
 	}
-	cfg := radio.Config{
-		Port: portName,
-	}
-	if err := r.Open(cfg); err != nil {
+	if err := r.Open(radio.Config{Port: portName}); err != nil {
 		a.setRadioBusy(false)
 		a.appendLog("Radio open error: " + err.Error())
-		return
+		return false
 	}
-	a.radio = r
+	// The session routes it even without a reflector link (a Radio Check,
+	// or Connect before the link is up), and to the reflector once linked.
+	if err := a.sess.AttachRadio(r, portName); err != nil {
+		r.Close() //nolint:errcheck
+		a.setRadioBusy(false)
+		a.appendLog("Radio open error: " + err.Error())
+		return false
+	}
 	a.radioPort = portName
-	a.appendLog("Radio opened on " + portName)
 	if a.onRadioOpened != nil {
 		go a.onRadioOpened(portName, a.cfg.Radio.Protocol)
 	}
-
-	// Route even without a reflector link (a Radio Check, or Connect before
-	// the link is up): the router drains the radio and runs Radio Check; it
-	// is restarted with the reflector once linked.
-	a.startRouter()
+	return true
 }
 
 // closeRadio releases the serial port.
 func (a *App) closeRadio() {
-	a.radioCheckArmed.Store(false)
-	if a.rt != nil {
-		a.rt.Stop()
-		a.rt = nil
-	}
-	if a.radio != nil {
-		a.radio.Close() //nolint:errcheck
-		a.radio = nil
-		a.appendLog("Radio closed.")
+	if a.sess.RadioOpen() {
+		a.sess.CloseRadio()
 		if a.onRadioClosed != nil {
 			go a.onRadioClosed(a.radioPort)
 		}
@@ -614,142 +486,56 @@ func (a *App) setRadioBusy(busy bool) {
 	fyne.Do(func() { a.radioInUse.Set(busy) }) //nolint:errcheck
 }
 
-// ptt asserts or releases PTT.
-func (a *App) ptt(on bool) {
-	if a.radio == nil || !a.radio.IsOpen() {
-		return
-	}
-	if err := a.radio.PTT(on); err != nil {
-		a.appendLog("PTT error: " + err.Error())
-	}
-	a.txActive.Set(on) //nolint:errcheck
-}
-
-// startRouter wires up the router between the open radio and the reflector,
-// or the radio alone when no reflector is linked (a.reflector nil).
-func (a *App) startRouter() {
-	if a.rt != nil {
-		a.rt.Stop()
-	}
-	myCall := config.GatewayCall(a.cfg.Callsign, a.cfg.CallsignSuffix)
-	var rt *router.Router
-	rt = router.New(a.radio, a.reflector, router.Config{
-		DropTXWhenDisconnected: true,
-		MyCall:                 myCall,
-		ReflectorModule:        a.reflectorModule,
-		ReflectorCall:          a.reflectorCall,
-		Repeater:               a.repeaterLink,
-		Protocol:               a.linkProtocol,
-		TXText:                 "RefConnect by N4VR",
-		RadioCheck:             a.takeRadioCheck,
-		// With APRS enabled, transmissions carry the position as DPRS so the
-		// reflector dashboard shows a map pin, without a separate beacon
-		// transmission (which would appear twice in Last Heard).
-		DPRS: func() (string, bool) {
-			if on, _ := a.aprsEnabled.Get(); !on {
-				return "", false
-			}
-			tnc2, _, _, ok := a.aprsPacket(rt.GPS())
-			return tnc2, ok
-		},
-		// With APRS disabled, no position leaves the station, including
-		// the radio's own GPS (an IC-705 with GPS TX on embeds it).
-		HidePosition: func() bool {
-			on, _ := a.aprsEnabled.Get()
-			return !on
-		},
-	})
-	a.rt = rt
-	if a.reflector != nil {
-		a.heard.SetLink(a.reflectorCall, a.reflectorModule)
-	} else {
-		a.heard.SetLink("", 0)
-	}
-	rt.Start()
-
-	go func() {
-		// The RX indicator means "voice is arriving from the reflector",
-		// whether or not it reaches the radio: a lit indicator with a silent
-		// radio points at the radio path (the router also logs a note when
-		// voice arrives without a usable header). rxTimeout clears it when
-		// frames stop without an end-of-stream frame.
-		const rxTimeoutDur = 1500 * time.Millisecond
-		rxTimer := time.NewTimer(rxTimeoutDur)
-		rxTimer.Stop() // not active until RX starts
-		defer rxTimer.Stop()
-		rxOn := false
-		setRX := func(on bool) {
-			if on != rxOn {
-				rxOn = on
-				fyne.Do(func() { a.rxActive.Set(on) }) //nolint:errcheck
-			}
-		}
-
-		for {
-			select {
-			case evt, ok := <-rt.Events():
-				if !ok {
-					return
-				}
-				if evt.Check != router.CheckNone {
-					a.onRadioCheckEvent(evt)
-					continue
-				}
-				if evt.Err != nil {
-					a.appendLog("Router error: " + evt.Err.Error())
-					continue
-				}
-				if evt.Note != "" {
-					a.appendLog(evt.Note)
-				}
-				if evt.Header != nil {
-					who := evt.Header.MyCall
-					a.heard.Start(*evt.Header, evt.Direction == router.DirRX, time.Now())
-					dir := "RX"
-					if evt.Direction == router.DirTX {
-						dir = "TX"
-						// On a repeater link the repeater's gateway announces.
-						if a.irc != nil && !a.repeaterLink {
-							a.irc.AnnounceUser(*evt.Header, "RefConnect by N4VR")
-						}
-					}
-					a.appendLog(fmt.Sprintf("%s header: %s → %s", dir, who, evt.Header.YourCall))
-					if evt.Direction == router.DirTX {
-						fyne.Do(func() { a.txActive.Set(true) }) //nolint:errcheck
-					}
-				}
-				if evt.Frame != nil {
-					a.heard.Frame(*evt.Frame, evt.Direction == router.DirRX)
-					if evt.Direction == router.DirRX {
-						setRX(true)
-						rxTimer.Reset(rxTimeoutDur)
-					}
-					if evt.Frame.End {
-						if evt.Direction == router.DirRX {
-							rxTimer.Stop()
-							setRX(false)
-						} else {
-							fyne.Do(func() { a.txActive.Set(false) }) //nolint:errcheck
-						}
-					}
-				}
-
-			case <-rxTimer.C:
-				log.Printf("ui: RX audio stopped — clearing indicator")
-				setRX(false)
-				a.heard.EndAll(true)
-			}
-		}
-	}()
-}
-
 func (a *App) shutdown() {
 	a.disconnect()
 	a.closeRadio()
-	if a.irc != nil {
-		a.irc.Stop()
-	}
 	if err := config.Save(a.cfg); err != nil {
-		_ = err // best-effort save on exit
+		log.Printf("config save on exit: %v", err)
 	}
 }
+
+// appListener shows the session's reports in the UI. Its methods are called
+// off the UI thread, so widget state changes go through fyne.Do.
+type appListener struct{ a *App }
+
+var _ session.Listener = appListener{}
+
+func (l appListener) Log(msg string) { l.a.appendLog(msg) }
+
+func (l appListener) LinkState(st session.LinkState, text string) {
+	fyne.Do(func() {
+		l.a.linkState.Set(text) //nolint:errcheck
+		if st == session.LinkConnected {
+			l.a.onLinked(text)
+		}
+	})
+}
+
+// RadioState needs no handling: the session logs the radio opening and
+// closing, and the port scanner watches its replies (onRadioResponding).
+func (l appListener) RadioState(session.RadioState, string) {}
+
+func (l appListener) Activity(rx, tx bool) {
+	fyne.Do(func() {
+		l.a.rxActive.Set(rx) //nolint:errcheck
+		l.a.txActive.Set(tx) //nolint:errcheck
+	})
+}
+
+func (l appListener) Heard(rows []heard.Row) {
+	fyne.Do(func() {
+		if l.a.onHeard != nil {
+			l.a.onHeard(rows)
+		}
+	})
+}
+
+func (l appListener) LinkStats(s linkstats.Snapshot) {
+	fyne.Do(func() {
+		if l.a.onLinkStats != nil {
+			l.a.onLinkStats(s)
+		}
+	})
+}
+
+func (l appListener) RadioCheck(st session.CheckState) { l.a.onRadioCheck(st) }

@@ -132,11 +132,6 @@ func (c *Client) Stop() {
 	c.stopCh = nil
 }
 
-// State returns the current registration state.
-func (c *Client) State() State {
-	return State(c.state.Load())
-}
-
 // Events returns the channel of state-change notifications.
 func (c *Client) Events() <-chan Event {
 	return c.eventCh

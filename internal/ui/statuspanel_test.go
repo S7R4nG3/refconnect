@@ -56,7 +56,10 @@ func TestStatusPanelShowsLastHeard(t *testing.T) {
 	if table == nil {
 		t.Fatal("no Last Heard table in the status panel")
 	}
-	a.heard.Start(dstar.DVHeader{MyCall: "VK5ACX  ", MyCallSuffix: "ID51", YourCall: "CQCQCQ  "}, true, time.Now())
+	// The session passes its Last Heard rows to the listener.
+	var heardList heard.List
+	heardList.Start(dstar.DVHeader{MyCall: "VK5ACX  ", MyCallSuffix: "ID51", YourCall: "CQCQCQ  "}, true, time.Now())
+	appListener{a}.Heard(heardList.Rows())
 	waitFor(t, "the table to show the station", func() bool {
 		var n int
 		var call string

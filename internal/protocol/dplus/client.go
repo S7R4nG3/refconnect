@@ -266,7 +266,6 @@ func (c *Client) SendHeader(hdr dstar.DVHeader) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("dplus: TX header packet (%d bytes):\n%s", len(pkt), hex.Dump(pkt))
 	// Send the header twice for UDP reliability, matching what reflectors do
 	// on the RX path. Some reflector implementations require at least two
 	// header copies before they start forwarding voice frames.
