@@ -16,6 +16,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/S7R4nG3/refconnect/internal/config"
@@ -48,6 +49,14 @@ const (
 	RadioLost      int32 = 4 // closed because the port failed or the radio stopped answering
 )
 
+// Radio Check states passed to Listener.OnRadioCheck.
+const (
+	CheckIdle      int32 = 0 // no check: never armed, finished or cancelled
+	CheckArmed     int32 = 1 // waiting for the radio's next transmission
+	CheckRecording int32 = 2 // recording it (not sent anywhere)
+	CheckPlaying   int32 = 3 // playing it back to the radio
+)
+
 // txText is the slow-data text message sent with each transmission, as on
 // the desktop app.
 const txText = "RefConnect by N4VR"
@@ -78,6 +87,10 @@ type Listener interface {
 	// until Disconnect, as a JSON object (see linkStatsJSON). A quality of
 	// 0 (unknown) means there is no link to measure: hide the indicator.
 	OnLinkStats(statsJSON string)
+	// OnRadioCheck reports a Radio Check's progress (Check*). It returns to
+	// CheckIdle when the check finishes, fails or is cancelled; the log says
+	// which.
+	OnRadioCheck(state int32)
 }
 
 // LinkConfig describes the reflector or repeater gateway to link to. Make
@@ -213,6 +226,12 @@ type Engine struct {
 	// statsMu orders OnLinkStats calls, so a poll in flight can't report a
 	// link after Disconnect has cleared the indicator.
 	statsMu sync.Mutex
+
+	// Radio Check: armed is taken by the router at the next transmission's
+	// header; check is the state last reported to OnRadioCheck.
+	checkArmed atomic.Bool
+	checkMu    sync.Mutex
+	check      int32
 
 	heard heard.List
 }
@@ -353,6 +372,8 @@ func (e *Engine) closeRadio(state int32, text string) {
 	e.mu.Unlock()
 
 	r.Close() //nolint:errcheck
+	e.checkArmed.Store(false)
+	e.setCheck(CheckIdle) // a check can't outlive its radio
 	e.heard.EndAll(false)
 	e.l.OnActivity(false, false)
 	e.l.OnRadioState(state, text)
@@ -381,6 +402,7 @@ func (e *Engine) Connect(c *LinkConfig) error {
 	e.gen++
 	gen := e.gen
 	ref := newReflector(lk.proto)
+	disarmed := e.checkArmed.Swap(false) // Radio Check runs unlinked only
 	e.ref, e.linked, e.link = ref, false, lk
 
 	// ircDDB registration is what makes the callsign show as heard on
@@ -404,6 +426,9 @@ func (e *Engine) Connect(c *LinkConfig) error {
 		}()
 	}
 	e.mu.Unlock()
+	if disarmed {
+		e.setCheck(CheckIdle)
+	}
 
 	e.logf("Connecting to %s (%s:%d module %c) via %s…", lk.name, lk.cfg.Host, lk.cfg.Port, lk.module, lk.proto)
 	e.l.OnLinkState(LinkConnecting, "Connecting to "+lk.name+"…")
@@ -652,6 +677,7 @@ func (e *Engine) startRouterLocked() {
 		// No APRS on Android yet: keep the radio's own GPS off the air,
 		// as the desktop app does with APRS disabled.
 		HidePosition: func() bool { return true },
+		RadioCheck:   func() bool { return e.checkArmed.CompareAndSwap(true, false) },
 	}
 	if e.linked {
 		ref = e.ref
@@ -689,6 +715,13 @@ func (e *Engine) routerEvents(rt *router.Router, irc *ircddb.Client) {
 		case evt, ok := <-rt.Events():
 			if !ok {
 				return
+			}
+			if evt.Check != router.CheckNone {
+				if evt.Note != "" {
+					e.logf("%s", evt.Note)
+				}
+				e.setCheck(checkStates[evt.Check])
+				continue
 			}
 			if evt.Err != nil {
 				e.logf("Router error: %v", evt.Err)
@@ -730,6 +763,53 @@ func (e *Engine) routerEvents(rt *router.Router, irc *ircddb.Client) {
 			e.heard.EndAll(true)
 		}
 	}
+}
+
+// checkStates maps the router's Radio Check events to Check* states.
+var checkStates = map[router.CheckState]int32{
+	router.CheckRecording: CheckRecording,
+	router.CheckPlaying:   CheckPlaying,
+	router.CheckDone:      CheckIdle,
+}
+
+// ArmRadioCheck arms a Radio Check: the radio's next transmission is
+// recorded instead of sent anywhere, then played back to the radio so the
+// user hears how they sound. The radio must be open and no link up or in
+// progress. Progress is reported through OnRadioCheck; the app closes the
+// radio again when the check returns to CheckIdle.
+func (e *Engine) ArmRadioCheck() error {
+	e.mu.Lock()
+	switch {
+	case e.radio == nil:
+		e.mu.Unlock()
+		return errors.New("the radio isn't open")
+	case e.ref != nil:
+		e.mu.Unlock()
+		return errors.New("disconnect first: Radio Check runs without a link")
+	}
+	e.checkArmed.Store(true)
+	e.mu.Unlock()
+	e.setCheck(CheckArmed)
+	e.logf("Radio Check armed: key up and talk. Your transmission plays back on your radio as soon as you unkey.")
+	return nil
+}
+
+// CancelRadioCheck disarms a Radio Check. One already recording or playing
+// back stops when the app closes the radio.
+func (e *Engine) CancelRadioCheck() {
+	e.checkArmed.Store(false)
+	e.setCheck(CheckIdle)
+}
+
+// setCheck reports a Radio Check state, unless it is the one last reported.
+func (e *Engine) setCheck(state int32) {
+	e.checkMu.Lock()
+	defer e.checkMu.Unlock()
+	if e.check == state {
+		return
+	}
+	e.check = state
+	e.l.OnRadioCheck(state)
 }
 
 // heardRow is the JSON form of a Last Heard row passed to OnHeard.

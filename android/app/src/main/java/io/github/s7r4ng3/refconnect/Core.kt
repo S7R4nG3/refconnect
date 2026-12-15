@@ -42,6 +42,9 @@ data class HeardRow(
     val active: Boolean,
 )
 
+/** A Radio Check's progress, from the button's tap to the end of playback. */
+enum class CheckState { Idle, Opening, Armed, Recording, Playing }
+
 /** One bar of the loss graph: 10 s of packets. [quality] is 0 with none expected. */
 data class LossBin(val expected: Int, val lost: Int, val quality: Int, val sparse: Boolean) {
     val loss: Float get() = if (expected == 0) 0f else lost.toFloat() / expected
@@ -74,7 +77,8 @@ object Core : Listener {
     private lateinit var engine: Engine
     @Volatile
     private var session: RadioSession? = null
-    private var pendingConnect: (() -> Unit)? = null
+    // What to do once the user grants USB permission: connect, or a Radio Check.
+    private var pendingUsb: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
 
     // Whether this session's link has come up. The engine gives up if the
@@ -94,11 +98,15 @@ object Core : Listener {
     // The radio has stopped answering polls (and hasn't answered since).
     @Volatile private var silent = false
 
+    // The radio is open for a Radio Check (no link), and closes when it ends.
+    @Volatile private var checkSession = false
+
     private val _link = MutableStateFlow(LinkUi())
     private val _radio = MutableStateFlow(RadioUi())
     private val _activity = MutableStateFlow(Activity())
     private val _heard = MutableStateFlow<List<HeardRow>>(emptyList())
     private val _linkStats = MutableStateFlow(LinkStatsUi())
+    private val _check = MutableStateFlow(CheckState.Idle)
     private val _log = MutableStateFlow<List<String>>(emptyList())
     private val _ports = MutableStateFlow<List<RadioPort>>(emptyList())
     private val _btAllowed = MutableStateFlow(true)
@@ -109,6 +117,9 @@ object Core : Listener {
     val activity: StateFlow<Activity> = _activity.asStateFlow()
     val heard: StateFlow<List<HeardRow>> = _heard.asStateFlow()
     val linkStats: StateFlow<LinkStatsUi> = _linkStats.asStateFlow()
+
+    /** The Radio Check in progress; Connect waits until it is Idle. */
+    val check: StateFlow<CheckState> = _check.asStateFlow()
     val log: StateFlow<List<String>> = _log.asStateFlow()
     val ports: StateFlow<List<RadioPort>> = _ports.asStateFlow()
 
@@ -147,6 +158,10 @@ object Core : Listener {
      */
     fun connect(port: RadioPort?, cfg: LinkConfig) {
         if (_active.value) return
+        if (_check.value != CheckState.Idle) {
+            appendLog("Finish or cancel the Radio Check before connecting.")
+            return
+        }
         if (opening) {
             appendLog("Still closing the last radio connection — try again in a moment.")
             return
@@ -161,7 +176,7 @@ object Core : Listener {
         val usb = app.getSystemService(UsbManager::class.java)
         val dev = port?.device
         if (dev != null && !usb.hasPermission(dev)) {
-            pendingConnect = { connect(port, cfg) }
+            pendingUsb = { connect(port, cfg) }
             val intent = Intent(ACTION_USB_PERMISSION).setPackage(app.packageName)
             // FLAG_MUTABLE: the system adds the device and grant extras.
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
@@ -215,7 +230,7 @@ object Core : Listener {
     }
 
     fun disconnect() {
-        pendingConnect = null
+        pendingUsb = null
         main.removeCallbacks(reopenRunnable)
         sessionPort = null
         engine.disconnect()
@@ -299,6 +314,73 @@ object Core : Listener {
         }
     }
 
+    /**
+     * Radio Check, as on the desktop: opens the radio on [port] (no link),
+     * and the radio's next transmission is recorded and played back to it,
+     * so the user hears how they sound. The radio closes again when the
+     * check ends. Only while no link session is running.
+     */
+    fun startRadioCheck(port: RadioPort?) {
+        if (_active.value || _check.value != CheckState.Idle || opening) return
+        if (port == null) {
+            appendLog("Radio Check: no radio selected.")
+            return
+        }
+        val usb = app.getSystemService(UsbManager::class.java)
+        val dev = port.device
+        if (dev != null && !usb.hasPermission(dev)) {
+            pendingUsb = { startRadioCheck(port) }
+            val intent = Intent(ACTION_USB_PERMISSION).setPackage(app.packageName)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            usb.requestPermission(dev, PendingIntent.getBroadcast(app, 0, intent, flags))
+            appendLog("Asking for permission to use ${port.label}…")
+            return
+        }
+        silent = false
+        sessionPort = port // for the radio's setup hint if it doesn't answer
+        checkSession = true
+        _check.value = CheckState.Opening
+        val open = {
+            val err = openRadio(port)
+            main.post { radioCheckOpened(err) }
+        }
+        if (blocksToOpen(port)) thread(name = "radio-check") { open() } else open()
+    }
+
+    private fun radioCheckOpened(err: String?) {
+        if (!checkSession) { // cancelled while opening
+            if (err == null) closeRadio()
+            return
+        }
+        if (err != null) {
+            appendLog("Radio Check: can't open the radio: $err")
+            endRadioCheck()
+            return
+        }
+        try {
+            engine.armRadioCheck() // reports Armed
+        } catch (e: Exception) {
+            endRadioCheck("Radio Check: ${e.message}")
+        }
+    }
+
+    /** Cancels the Radio Check in progress and closes its radio. */
+    fun cancelRadioCheck() {
+        if (checkSession) endRadioCheck("Radio Check cancelled.")
+    }
+
+    /** Ends a Radio Check session, closing its radio; logs [msg] if set. Main thread. */
+    private fun endRadioCheck(msg: String? = null) {
+        if (!checkSession) return
+        checkSession = false
+        pendingUsb = null
+        sessionPort = null
+        engine.cancelRadioCheck()
+        closeRadio()
+        _check.value = CheckState.Idle
+        msg?.let { appendLog(it) }
+    }
+
     private fun closeRadio() {
         engine.closeRadio() // closes the session through SerialPort.close
         session = null
@@ -309,8 +391,8 @@ object Core : Listener {
             when (intent.action) {
                 ACTION_USB_PERMISSION -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    val next = pendingConnect
-                    pendingConnect = null
+                    val next = pendingUsb
+                    pendingUsb = null
                     if (granted) {
                         next?.invoke()
                     } else {
@@ -385,7 +467,10 @@ object Core : Listener {
         _radio.value = RadioUi(state, shown, hint)
         if (state == Mobile.RadioLost) {
             session = null // the engine has closed it
-            main.post { scheduleReopen() }
+            main.post {
+                if (checkSession) endRadioCheck("Radio Check ended: the radio connection was lost.")
+                else scheduleReopen()
+            }
         }
     }
 
@@ -429,5 +514,15 @@ object Core : Listener {
                 LossBin(b.optInt("expected"), b.optInt("lost"), b.optInt("quality"), b.optBoolean("sparse"))
             },
         )
+    }
+
+    override fun onRadioCheck(state: Int) {
+        when (state) {
+            Mobile.CheckArmed -> _check.value = CheckState.Armed
+            Mobile.CheckRecording -> _check.value = CheckState.Recording
+            Mobile.CheckPlaying -> _check.value = CheckState.Playing
+            // Finished (or failed): close the radio the check opened.
+            else -> main.post { if (checkSession && _check.value != CheckState.Opening) endRadioCheck() }
+        }
     }
 }

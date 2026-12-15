@@ -32,7 +32,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -42,6 +44,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -70,6 +74,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -187,6 +193,8 @@ private fun LinkTab(settings: Settings) {
     val active by Core.active.collectAsStateWithLifecycle()
     val heard by Core.heard.collectAsStateWithLifecycle()
     val ports by Core.ports.collectAsStateWithLifecycle()
+    val check by Core.check.collectAsStateWithLifecycle()
+    val checking = check != CheckState.Idle
     var portKey by rememberSaveable { mutableStateOf<String?>(null) }
     // The chosen port, else the best one; null = no radio.
     val port = ports.firstOrNull { it.key == portKey } ?: ports.firstOrNull()
@@ -203,7 +211,7 @@ private fun LinkTab(settings: Settings) {
             item(key = "target") { Box(Modifier.animateItem()) { TargetCard(form, enabled = true, update) } }
             item(key = "station") { Box(Modifier.animateItem()) { StationCard(form, enabled = true, update) } }
             item(key = "radio") {
-                Box(Modifier.animateItem()) { RadioCard(ports, port, enabled = true) { portKey = it.key } }
+                Box(Modifier.animateItem()) { RadioCard(ports, port, check) { portKey = it.key } }
             }
         }
         item(key = "button") {
@@ -214,7 +222,11 @@ private fun LinkTab(settings: Settings) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Disconnect") }
             } else {
-                Button(onClick = { Core.connect(port, form.linkConfig()) }, modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { Core.connect(port, form.linkConfig()) },
+                    enabled = !checking, // a Radio Check has the radio
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text("Connect")
                 }
             }
@@ -387,7 +399,8 @@ private fun RepeaterFields(form: Form, enabled: Boolean, update: (Form) -> Unit)
 }
 
 @Composable
-private fun RadioCard(ports: List<RadioPort>, port: RadioPort?, enabled: Boolean, onSelect: (RadioPort) -> Unit) {
+private fun RadioCard(ports: List<RadioPort>, port: RadioPort?, check: CheckState, onSelect: (RadioPort) -> Unit) {
+    val enabled = check == CheckState.Idle // the radio is fixed while a Radio Check runs
     val btAllowed by Core.btAllowed.collectAsStateWithLifecycle()
     val btPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         Core.refreshPorts()
@@ -409,6 +422,7 @@ private fun RadioCard(ports: List<RadioPort>, port: RadioPort?, enabled: Boolean
                     Icon(Icons.Default.Refresh, contentDescription = "Rescan radios")
                 }
             }
+            if (ports.isNotEmpty()) RadioCheckRow(port ?: ports[0], check)
             // Android 12+ asks before an app may see paired Bluetooth devices.
             if (!btAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 TextButton(onClick = { btPermission.launch(Manifest.permission.BLUETOOTH_CONNECT) }, enabled = enabled) {
@@ -416,6 +430,55 @@ private fun RadioCard(ports: List<RadioPort>, port: RadioPort?, enabled: Boolean
                 }
             }
         }
+    }
+}
+
+/**
+ * Radio Check, as on the desktop: one button that starts a check, then shows
+ * its progress with a cancel icon (tapping it cancels), and a line saying
+ * what to do next.
+ */
+@Composable
+private fun RadioCheckRow(port: RadioPort, check: CheckState) {
+    val hint = when (check) {
+        CheckState.Idle -> "Hear how you sound: your next transmission plays back on your radio."
+        CheckState.Opening -> "Opening the radio…"
+        CheckState.Armed -> "Talk, then unkey. It plays back on your radio."
+        CheckState.Recording -> "Unkey when you're done."
+        CheckState.Playing -> "Listen on your radio. Keying up stops it."
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    ) {
+        val content: @Composable () -> Unit = {
+            val idle = check == CheckState.Idle || check == CheckState.Opening
+            Icon(if (idle) Icons.Default.PlayArrow else Icons.Default.Close, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                when (check) {
+                    CheckState.Idle -> "Radio Check"
+                    CheckState.Opening -> "Opening…"
+                    CheckState.Armed -> "Key up now"
+                    CheckState.Recording -> "Recording…"
+                    CheckState.Playing -> "Playing back…"
+                },
+            )
+        }
+        val cancel = Modifier.semantics { contentDescription = "Cancel Radio Check" }
+        when (check) {
+            CheckState.Idle -> OutlinedButton(onClick = { Core.startRadioCheck(port) }) { content() }
+            CheckState.Opening -> OutlinedButton(onClick = {}, enabled = false) { content() }
+            // Armed stands out: the user has to act.
+            CheckState.Armed -> Button(onClick = { Core.cancelRadioCheck() }, modifier = cancel) { content() }
+            else -> FilledTonalButton(onClick = { Core.cancelRadioCheck() }, modifier = cancel) { content() }
+        }
+        Text(
+            hint, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 

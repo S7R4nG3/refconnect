@@ -3,6 +3,7 @@ package mobile
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,7 @@ type fakeListener struct {
 	radio []int32
 	heard string
 	stats []string
+	check []int32
 }
 
 func (l *fakeListener) OnLog(line string) { l.mu.Lock(); l.logs = append(l.logs, line); l.mu.Unlock() }
@@ -70,6 +72,18 @@ func (l *fakeListener) OnRadioState(s int32, _ string) {
 }
 func (l *fakeListener) OnActivity(_, _ bool) {}
 func (l *fakeListener) OnHeard(j string)     { l.mu.Lock(); l.heard = j; l.mu.Unlock() }
+func (l *fakeListener) OnRadioCheck(s int32) {
+	l.mu.Lock()
+	l.check = append(l.check, s)
+	l.mu.Unlock()
+}
+
+func (l *fakeListener) checks() []int32 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]int32(nil), l.check...)
+}
+
 func (l *fakeListener) OnLinkStats(j string) {
 	l.mu.Lock()
 	l.stats = append(l.stats, j)
@@ -591,5 +605,97 @@ func TestLinkStatsReported(t *testing.T) {
 	time.Sleep(5 * statsInterval)
 	if r := l.linkStats(t); len(r) != n {
 		t.Errorf("%d reports after Disconnect, last %+v", len(r)-n, r[len(r)-1])
+	}
+}
+
+// rxVoiceFrame is the DV Gateway Terminal frame for a voice frame from the
+// radio: [LEN][0x12][seq1][seq2 (|0x40 at the end)][9 AMBE][3 slow data][FF].
+func rxVoiceFrame(seq uint8, end bool) []byte {
+	seq2 := seq
+	if end {
+		seq2 |= 0x40
+	}
+	frm := []byte{16, 0x12, seq, seq2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x66, 0x66, 0x66, 0xFF}
+	return frm
+}
+
+// An armed Radio Check records the next transmission instead of routing
+// it, plays it back to the radio, and reports each step.
+func TestRadioCheckRecordsAndPlaysBack(t *testing.T) {
+	l := &fakeListener{}
+	e := NewEngine(l)
+	if err := e.ArmRadioCheck(); err == nil {
+		t.Error("ArmRadioCheck with no radio succeeded")
+	}
+	p := &fakePort{}
+	if err := e.OpenRadio(p, "IC-705"); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Shutdown()
+	if err := e.ArmRadioCheck(); err != nil {
+		t.Fatal(err)
+	}
+
+	e.Feed(rxHeaderFrame(t, dstar.DVHeader{
+		RPT2: "DIRECT  ", RPT1: "DIRECT  ", YourCall: "CQCQCQ  ", MyCall: "N4VR    ", MyCallSuffix: "705 ",
+	}))
+	for i := uint8(0); i < 10; i++ {
+		e.Feed(rxVoiceFrame(i, i == 9))
+	}
+	waitFor(t, "the check to finish", func() bool {
+		c := l.checks()
+		return len(c) > 0 && c[len(c)-1] == CheckIdle
+	})
+	if got, want := l.checks(), []int32{CheckArmed, CheckRecording, CheckPlaying, CheckIdle}; !slices.Equal(got, want) {
+		t.Errorf("check states %v, want %v", got, want)
+	}
+	// Played back: a TX header to the radio (type 0x20), then the recorded
+	// voice and the silent tail (type 0x22).
+	w := p.written()
+	if !bytes.Contains(w, []byte{41, 0x20}) {
+		t.Error("no TX header written to the radio")
+	}
+	if n := bytes.Count(w, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}); n != 10 {
+		t.Errorf("%d recorded frames played back, want 10", n)
+	}
+	if rows := l.heardRows(t); len(rows) != 0 {
+		t.Errorf("Last Heard has %+v, want nothing from a Radio Check", rows)
+	}
+}
+
+// Closing the radio ends an armed check, and Connect disarms one.
+func TestRadioCheckEndedByCloseAndConnect(t *testing.T) {
+	old := newReflector
+	newReflector = func(protocol.Protocol) protocol.Reflector { return newFakeReflector() }
+	defer func() { newReflector = old }()
+
+	l := &fakeListener{}
+	e := NewEngine(l)
+	defer e.Shutdown()
+	if err := e.OpenRadio(&fakePort{}, "IC-705"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ArmRadioCheck(); err != nil {
+		t.Fatal(err)
+	}
+	e.CloseRadio()
+	if got := l.checks(); !slices.Equal(got, []int32{CheckArmed, CheckIdle}) {
+		t.Errorf("after CloseRadio: %v, want armed then idle", got)
+	}
+
+	if err := e.OpenRadio(&fakePort{}, "IC-705"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ArmRadioCheck(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Connect(repeaterLink()); err != nil {
+		t.Fatal(err)
+	}
+	if c := l.checks(); c[len(c)-1] != CheckIdle {
+		t.Errorf("after Connect: %v, want idle", c)
+	}
+	if err := e.ArmRadioCheck(); err == nil {
+		t.Error("ArmRadioCheck while linking succeeded")
 	}
 }
