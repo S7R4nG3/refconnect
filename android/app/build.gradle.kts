@@ -6,18 +6,40 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// versionName follows the desktop release in version.json ("v0.19.1").
+// The version follows the desktop release in version.json ("v0.19.1").
 val appVersion: String = Regex("\"version\"\\s*:\\s*\"v?([^\"]+)\"")
     .find(rootProject.file("../version.json").readText())?.groupValues?.get(1) ?: "0.0.0"
 
-// Android-only rebuilds of the same desktop version (a Play upload needs a
-// higher versionCode each time): -Prefconnect.build=N or REFCONNECT_BUILD=N.
-val appBuild: Int = ((findProperty("refconnect.build") as String?) ?: System.getenv("REFCONNECT_BUILD"))
-    ?.toIntOrNull()?.coerceIn(0, 9) ?: 0
+// The commit being built, from `git describe` against the latest release
+// tag: "v0.20.0-9-g498477" is 9 commits after v0.20.0, at commit 498477.
+// Null without git or tags (a shallow CI checkout).
+data class GitCommit(val sinceTag: Int, val hash: String, val dirty: Boolean)
+val gitCommit: GitCommit? = runCatching {
+    val out = providers.exec {
+        commandLine("git", "describe", "--tags", "--long", "--match", "v[0-9]*", "--abbrev=6", "--dirty")
+        isIgnoreExitValue = true
+    }
+    if (out.result.get().exitValue != 0) return@runCatching null
+    Regex("""-(\d+)-g([0-9a-f]+)(-dirty)?$""").find(out.standardOutput.asText.get().trim())
+        ?.let { GitCommit(it.groupValues[1].toInt(), it.groupValues[2], it.groupValues[3].isNotEmpty()) }
+}.getOrNull()
 
-// versionCode: 0.19.1 build 0 -> 19010 (major*100000 + minor*1000 + patch*10 + build).
+// versionName: the version and commit, "0.20.0-498477" ("-dirty" with
+// uncommitted changes).
+val appVersionName: String = appVersion +
+    (gitCommit?.let { "-" + it.hash + if (it.dirty) "-dirty" else "" } ?: "")
+
+// The build number within a version: commits since its tag, so each commit
+// gets a higher versionCode for Play, plus -Prefconnect.build=N or
+// REFCONNECT_BUILD=N to upload the same commit again.
+val appBuild: Int = ((gitCommit?.sinceTag ?: 0) +
+    (((findProperty("refconnect.build") as String?) ?: System.getenv("REFCONNECT_BUILD"))?.toIntOrNull() ?: 0))
+    .coerceIn(0, 999)
+
+// versionCode: 0.20.0, 9 commits on -> 2000009
+// (major*10000000 + minor*100000 + patch*1000 + build).
 val appVersionCode: Int = appVersion.split(".").mapNotNull { it.toIntOrNull() }
-    .let { it.getOrElse(0) { 0 } * 100000 + it.getOrElse(1) { 0 } * 1000 + it.getOrElse(2) { 0 } * 10 } + appBuild
+    .let { it.getOrElse(0) { 0 } * 10000000 + it.getOrElse(1) { 0 } * 100000 + it.getOrElse(2) { 0 } * 1000 } + appBuild
 
 // Play upload key for release builds. Never commit it: set these in
 // android/local.properties (gitignored) or as REFCONNECT_UPLOAD_* env vars (CI).
@@ -42,7 +64,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = appVersionCode
-        versionName = appVersion
+        versionName = appVersionName
         // The ABIs the Go core is built for (Makefile: gomobile bind -target).
         // Without this, AndroidX's x86 libraries would offer the app to 32-bit
         // x86 devices, where the Go library is missing.

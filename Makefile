@@ -141,8 +141,9 @@ emulate: android
 
 # Signed bundle for Google Play at
 # android/app/build/outputs/bundle/release/app-release.aab. Needs the upload
-# key (android/README.md, "Releasing to Google Play"). For an Android-only
-# rebuild of the same version: make android-release REFCONNECT_BUILD=1
+# key (android/README.md, "Releasing to Google Play"). The versionCode counts
+# commits since the version's tag; to upload the same commit again:
+# make android-release REFCONNECT_BUILD=1
 android-release: android-aar
 	@cd android && REFCONNECT_BUILD=$(REFCONNECT_BUILD) $(GRADLE) bundleRelease
 	@echo "Built android/app/build/outputs/bundle/release/app-release.aab"

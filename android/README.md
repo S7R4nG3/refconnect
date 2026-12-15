@@ -62,7 +62,7 @@ Play takes a signed App Bundle (`.aab`) targeting API 36 or later. You sign it w
 
 3. Build: `make android-release` → `android/app/build/outputs/bundle/release/app-release.aab`. Without a key the build stops rather than produce an unsigned bundle.
 
-**Version codes.** `versionName` is the desktop version from `version.json`. `versionCode` is `major*100000 + minor*1000 + patch*10 + build`, so 0.19.1 is 19010. Every Play upload needs a higher code: for an Android-only rebuild of the same version, run `make android-release REFCONNECT_BUILD=1` (then 2, …, up to 9).
+**Version codes.** `versionName` is the desktop version from `version.json` plus the commit, e.g. `0.20.0-498477` (`-dirty` when built with uncommitted changes). `versionCode` is `major*10000000 + minor*100000 + patch*1000 + build`, where build is the number of commits since the version's tag (`git describe`), so 0.20.0 nine commits on is 2000009. Every commit therefore gets a higher code for Play. To upload the same commit again, add `REFCONNECT_BUILD=1` (then 2, …) to `make android-release`. Without git or tags (a shallow clone) the name is the bare version and build is 0.
 
 **First upload.** In Play Console, create the app, then go to Testing → Internal testing → Testers, create an email list with your Google account, and copy the opt-in link. Under Releases → Create new release, accept Play App Signing, upload the `.aab`, and start the rollout. Open the opt-in link on your phone, accept, and install from the Play Store.
 
