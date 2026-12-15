@@ -11,14 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/S7R4nG3/refconnect/internal/debuglog"
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
-
-// dplusLogRXPackets controls verbose hex-dump logging of non-keepalive inbound
-// packets. Disable for production to reduce log noise.
-const dplusLogRXPackets = false
 
 const (
 	keepaliveInterval = 5 * time.Second
@@ -362,7 +359,7 @@ func (c *Client) rxLoop() {
 			}
 			continue
 		}
-		if dplusLogRXPackets {
+		if debuglog.Enabled() { // hex dump of every non-keepalive packet
 			show := min(n, 64)
 			log.Printf("dplus: RX packet (%d bytes, byte[0]=0x%02X byte[1]=0x%02X):\n%s",
 				n, buf[0], buf[1], hex.Dump(buf[:show]))

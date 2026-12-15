@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -25,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,16 +36,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.s7r4ng3.refconnect.mobile.Mobile
 
 /** A page opened from the Settings list. */
 private enum class SettingsPage { Log, About }
 
 /** The Settings tab: app preferences, with the activity log and About as sub-pages. */
 @Composable
-fun SettingsTab(theme: ThemeMode, onTheme: (ThemeMode) -> Unit) {
+fun SettingsTab(settings: Settings, theme: ThemeMode, onTheme: (ThemeMode) -> Unit) {
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     BackHandler(enabled = page != null) { page = null }
     when (page) {
@@ -57,6 +61,7 @@ fun SettingsTab(theme: ThemeMode, onTheme: (ThemeMode) -> Unit) {
         modifier = Modifier.fillMaxSize(),
     ) {
         item { AppearanceCard(theme, onTheme) }
+        item { DebugLogCard(settings) }
         item {
             NavRow(Icons.AutoMirrored.Filled.List, "Activity log", "Link, radio and reflector events") {
                 page = SettingsPage.Log
@@ -112,6 +117,34 @@ private fun AppearanceCard(theme: ThemeMode, onTheme: (ThemeMode) -> Unit) {
                     ) { Text(m.name) }
                 }
             }
+        }
+    }
+}
+
+/** Verbose protocol logging, for capturing detail for a bug report. */
+@Composable
+private fun DebugLogCard(settings: Settings) {
+    var on by rememberSaveable { mutableStateOf(settings.loadDebugLog()) }
+    val set: (Boolean) -> Unit = {
+        on = it
+        settings.saveDebugLog(it)
+        Mobile.setDebugLog(it)
+    }
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().toggleable(value = on, role = Role.Switch, onValueChange = set)
+                .padding(16.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Debug logging", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Detailed protocol logs to logcat (adb logcat GoLog:I *:S), not the activity log",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Spacer(Modifier.width(16.dp))
+            Switch(checked = on, onCheckedChange = null)
         }
     }
 }

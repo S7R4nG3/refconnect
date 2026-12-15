@@ -23,6 +23,9 @@ type Config struct {
 	LastUsedReflector string           `yaml:"last_used_reflector"`
 	APRS              APRSConfig       `yaml:"aprs"`
 	UI                UIConfig         `yaml:"ui"`
+	// DebugLog turns on verbose protocol logging in the log file (see
+	// package debuglog). Off by default.
+	DebugLog bool `yaml:"debug_log,omitempty"`
 }
 
 // APRSConfig holds settings for DPRS (APRS over D-STAR slow data) beaconing.

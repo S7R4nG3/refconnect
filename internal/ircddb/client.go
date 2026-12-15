@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/S7R4nG3/refconnect/internal/debuglog"
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 )
 
@@ -345,8 +346,10 @@ func (c *Client) session(conn net.Conn, stop <-chan struct{}) error {
 			return err
 
 		case line := <-lines:
-			log.Printf("ircddb: << %s", line)
 			parts := strings.Fields(line)
+			if debuglog.Enabled() || !isChannelChatter(parts) || mentions(line, nick) {
+				log.Printf("ircddb: << %s", line)
+			}
 			if len(parts) == 0 {
 				continue
 			}
@@ -404,4 +407,29 @@ func (c *Client) session(conn net.Conn, stop <-chan struct{}) error {
 			}
 		}
 	}
+}
+
+// isChannelChatter reports whether an incoming IRC line is #dstar channel
+// traffic (route updates, joins, quits, pings): the bulk of what the server
+// sends, nearly all of it about other stations.
+func isChannelChatter(parts []string) bool {
+	if len(parts) > 0 && parts[0] == "PING" {
+		return true
+	}
+	if len(parts) < 2 {
+		return false
+	}
+	switch parts[1] {
+	case "PRIVMSG", "JOIN", "PART", "QUIT", "NICK", "MODE":
+		return true
+	}
+	return false
+}
+
+// mentions reports whether line names our station: the callsign part of our
+// nick ("n4vr" of "n4vr-4"), in any case. This keeps the server's echo of
+// our own route updates and our nick's JOIN/QUIT among the chatter.
+func mentions(line, nick string) bool {
+	call, _, _ := strings.Cut(nick, "-")
+	return call != "" && strings.Contains(strings.ToLower(line), strings.ToLower(call))
 }

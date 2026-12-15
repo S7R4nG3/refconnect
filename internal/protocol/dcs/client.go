@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/S7R4nG3/refconnect/internal/debuglog"
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
@@ -261,6 +262,7 @@ func (c *Client) rxLoop() {
 		return
 	}
 	buf := make([]byte, udpReadBuf)
+	var rxControl int // control/keepalive packets seen, for sampled logging
 	for {
 		n, _, err := conn.ReadFromUDP(buf)
 		if err != nil {
@@ -272,8 +274,8 @@ func (c *Client) rxLoop() {
 			return
 		}
 
-		// Debug: hex dump voice-sized packets to diagnose header offset.
-		if n >= 60 && buf[0] == '0' && buf[1] == '0' && buf[2] == '0' && buf[3] == '1' {
+		// Debug: hex dump voice packets (~50 a second).
+		if debuglog.Enabled() && n >= 60 && buf[0] == '0' && buf[1] == '0' && buf[2] == '0' && buf[3] == '1' {
 			log.Printf("dcs: RX voice packet (%d bytes):\n%s", n, hex.Dump(buf[:min(n, 100)]))
 		}
 
@@ -284,7 +286,14 @@ func (c *Client) rxLoop() {
 			continue
 		}
 		if hdr == nil && frm == nil {
-			log.Printf("dcs: RX control/keepalive (%d bytes):\n%s", n, hex.Dump(buf[:n]))
+			// Control/keepalive: a sample by default, so the log shows the
+			// reflector is still talking; every one when debugging.
+			rxControl++
+			if debuglog.Enabled() {
+				log.Printf("dcs: RX control/keepalive (%d bytes):\n%s", n, hex.Dump(buf[:n]))
+			} else if rxControl == 1 || rxControl%20 == 0 {
+				log.Printf("dcs: RX control/keepalive #%d", rxControl)
+			}
 		}
 
 		// Voice packet: both hdr and frm are non-nil.
@@ -356,7 +365,7 @@ func (c *Client) keepaliveLoop() {
 			pkt := buildPoll(callsign, 'G', refCall)
 			if _, err := conn.WriteToUDP(pkt, c.remoteAddr); err != nil {
 				log.Printf("dcs: poll send error: %v", err)
-			} else {
+			} else if debuglog.Enabled() {
 				log.Printf("dcs: poll sent (%d bytes):\n%s", len(pkt), hex.Dump(pkt))
 			}
 		}

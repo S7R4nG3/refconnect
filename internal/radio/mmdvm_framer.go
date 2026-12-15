@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 
+	"github.com/S7R4nG3/refconnect/internal/debuglog"
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 )
 
@@ -68,7 +69,11 @@ func mmdvmWriteFrame(w io.Writer, cmd byte, payload []byte) error {
 	buf[2] = cmd
 	copy(buf[3:], payload)
 	n, err := w.Write(buf)
-	log.Printf("mmdvm: wrote %d bytes: % 02X", n, buf)
+	// Voice frames (~50 a second) and status polls only when debugging;
+	// setup commands, the TX header and end of transmission always.
+	if debuglog.Enabled() || (cmd != mmdvmDStarData && cmd != mmdvmGetStatus) {
+		log.Printf("mmdvm: wrote %d bytes: % 02X", n, buf)
+	}
 	return err
 }
 

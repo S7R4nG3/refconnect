@@ -74,6 +74,13 @@ class Settings(context: Context) {
         prefs.edit().putString("theme", m.name).apply()
     }
 
+    /** Verbose protocol logging to logcat (Go's debuglog); off by default. */
+    fun loadDebugLog(): Boolean = prefs.getBoolean("debug_log", false)
+
+    fun saveDebugLog(on: Boolean) {
+        prefs.edit().putBoolean("debug_log", on).apply()
+    }
+
     fun save(f: Form) {
         prefs.edit()
             .putString("callsign", f.callsign)

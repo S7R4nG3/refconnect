@@ -174,7 +174,7 @@ private fun RefConnectScreen(settings: Settings, theme: ThemeMode, onTheme: (The
         Box(Modifier.padding(padding)) {
             when (tab) {
                 0 -> LinkTab(settings)
-                else -> SettingsTab(theme, onTheme)
+                else -> SettingsTab(settings, theme, onTheme)
             }
         }
     }

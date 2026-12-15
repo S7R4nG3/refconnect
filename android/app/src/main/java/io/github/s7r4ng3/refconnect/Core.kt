@@ -136,6 +136,7 @@ object Core : Listener {
         // Go on Android starts in UTC; give it the phone's zone (Last Heard times).
         val tz = TimeZone.getDefault()
         Mobile.setTimeZone(tz.id, tz.getOffset(System.currentTimeMillis()) / 1000)
+        Mobile.setDebugLog(Settings(app).loadDebugLog())
         engine = Mobile.newEngine(this)
         val filter = IntentFilter().apply {
             addAction(ACTION_USB_PERMISSION)
