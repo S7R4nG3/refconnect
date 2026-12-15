@@ -128,7 +128,7 @@ If the radio is found but doesn't answer, the hint under the port selector turns
 
 While linked, a coloured dot under the link state rates the connection, with the numbers behind it:
 
-- **Packet loss** over the last minute, from gaps in the voice frames' sequence numbers and from missed keepalives. It shows **—** until there are enough packets to give a meaningful rate (an idle link only gets a keepalive every few seconds).
+- **Packet loss** over the last minute, from gaps in the voice frames' sequence numbers and from missed keepalives. A keepalive that arrives late, as on a phone's Wi-Fi or mobile data, isn't counted as lost, so a missed one only counts a few seconds after the gap. It shows **—** until there are enough packets to give a meaningful rate (an idle link only gets a keepalive every few seconds).
 - **Jitter**: how unevenly voice frames arrive, when there's been voice in the last minute.
 - **Last packet**: how long since anything arrived from the reflector or repeater.
 
