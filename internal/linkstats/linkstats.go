@@ -15,8 +15,10 @@
 package linkstats
 
 import (
+	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -111,6 +113,22 @@ type Snapshot struct {
 	// first; the last bin is the one in progress. A silence still going on
 	// isn't in it yet: its missed keepalives are counted when it ends.
 	History [HistoryBins]Sample
+}
+
+// Summary is the numbers behind the quality, e.g.
+// "loss 0.4% · jitter 8 ms · last packet 0.9 s ago". The loss reads "—"
+// until there are MinSample packets for a meaningful rate.
+func (s Snapshot) Summary() string {
+	loss := "loss —"
+	if s.Expected >= MinSample {
+		loss = fmt.Sprintf("loss %.1f%%", s.Loss*100)
+	}
+	parts := []string{loss}
+	if s.Jitter > 0 {
+		parts = append(parts, fmt.Sprintf("jitter %d ms", s.Jitter.Round(time.Millisecond).Milliseconds()))
+	}
+	parts = append(parts, fmt.Sprintf("last packet %.1f s ago", s.Silence.Seconds()))
+	return strings.Join(parts, " · ")
 }
 
 // Sample is the packets expected and lost in one period.

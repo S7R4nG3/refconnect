@@ -21,6 +21,7 @@ import (
 	"github.com/S7R4nG3/refconnect/internal/config"
 	"github.com/S7R4nG3/refconnect/internal/heard"
 	"github.com/S7R4nG3/refconnect/internal/ircddb"
+	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 	"github.com/S7R4nG3/refconnect/internal/protocol/dcs"
 	"github.com/S7R4nG3/refconnect/internal/protocol/dextra"
@@ -49,11 +50,15 @@ const (
 
 // txText is the slow-data text message sent with each transmission, as on
 // the desktop app.
-const txText = "RefConnect by KR4GCQ"
+const txText = "RefConnect by N4VR"
 
 // rxTimeout clears the RX indicator when reflector voice stops without an
 // end-of-stream frame.
 const rxTimeout = 1500 * time.Millisecond
+
+// statsInterval is how often OnLinkStats reports the link's health, as the
+// desktop app refreshes its indicator.
+var statsInterval = time.Second
 
 // Listener receives the engine's state changes. Implemented in Kotlin.
 type Listener interface {
@@ -69,6 +74,10 @@ type Listener interface {
 	// OnHeard passes the Last Heard list, newest first, as a JSON array of
 	// {"time","call","target","message","net","active"} objects.
 	OnHeard(rowsJSON string)
+	// OnLinkStats reports the link's health once a second from link-up
+	// until Disconnect, as a JSON object (see linkStatsJSON). A quality of
+	// 0 (unknown) means there is no link to measure: hide the indicator.
+	OnLinkStats(statsJSON string)
 }
 
 // LinkConfig describes the reflector or repeater gateway to link to. Make
@@ -88,7 +97,7 @@ type LinkConfig struct {
 	// Repeater links to a repeater's gateway instead of a reflector.
 	Repeater bool
 	// Callsign and Suffix make the station's gateway callsign, e.g.
-	// "KR4GCQ" + "D" = "KR4GCQ D".
+	// "N4VR" + "D" = "N4VR    D".
 	Callsign string
 	Suffix   string
 }
@@ -200,6 +209,10 @@ type Engine struct {
 	ircEnd chan struct{} // closed when irc stops; ends its event forwarder
 	rt     *router.Router
 	gen    uint64 // bumped by Connect and Disconnect, to spot stale goroutines
+
+	// statsMu orders OnLinkStats calls, so a poll in flight can't report a
+	// link after Disconnect has cleared the indicator.
+	statsMu sync.Mutex
 
 	heard heard.List
 }
@@ -448,6 +461,7 @@ func (e *Engine) Connect(c *LinkConfig) error {
 
 		e.logf("Linked to %s", lk.name)
 		e.l.OnLinkState(LinkConnected, "Connected — "+lk.name)
+		go e.pollLinkStats(gen, ref)
 
 		// The client queued its own Connecting/Connected events during
 		// Connect; the two lines above already reported those, so skip
@@ -482,6 +496,7 @@ func (e *Engine) Disconnect() {
 		return
 	}
 	e.gen++
+	gen := e.gen
 	e.ref, e.linked = nil, false
 	if e.rt != nil {
 		e.rt.Stop()
@@ -498,6 +513,7 @@ func (e *Engine) Disconnect() {
 	}
 	e.heard.EndAll(true)
 	e.l.OnActivity(false, false)
+	e.sendLinkStats(gen, linkstats.Snapshot{}) // hides the indicator
 	e.l.OnLinkState(LinkDisconnected, "Disconnected")
 	e.logf("Disconnected.")
 }
@@ -523,6 +539,77 @@ func (e *Engine) waitBusy(gen uint64, name string, attempt int) bool {
 		time.Sleep(min(100*time.Millisecond, time.Until(deadline)))
 	}
 	return !e.stale(gen)
+}
+
+// pollLinkStats reports ref's health every statsInterval until the link
+// generation gen ends. It keeps going while the link is lost and the client
+// retries, so the indicator turns red rather than vanishing.
+func (e *Engine) pollLinkStats(gen uint64, ref protocol.Reflector) {
+	r, ok := ref.(linkstats.Reporter)
+	if !ok {
+		return
+	}
+	t := time.NewTicker(statsInterval)
+	defer t.Stop()
+	for {
+		var s linkstats.Snapshot // Unknown once the client gives up
+		if ref.State() != protocol.StateDisconnected {
+			s = r.LinkStats()
+		}
+		e.sendLinkStats(gen, s)
+		<-t.C
+		if e.stale(gen) {
+			return
+		}
+	}
+}
+
+// sendLinkStats passes s to the listener unless a newer link generation
+// than gen has started; Disconnect passes its own generation.
+func (e *Engine) sendLinkStats(gen uint64, s linkstats.Snapshot) {
+	e.statsMu.Lock()
+	defer e.statsMu.Unlock()
+	if e.stale(gen) {
+		return
+	}
+	e.l.OnLinkStats(linkStatsJSON(s))
+}
+
+// linkStatsBin is one bar of the loss graph: the packets expected and lost
+// in a linkstats.HistoryBin, the quality of that loss rate (0 with nothing
+// expected), and whether it rests on too few packets to trust (drawn faded).
+type linkStatsBin struct {
+	Expected int   `json:"expected"`
+	Lost     int   `json:"lost"`
+	Quality  int32 `json:"quality"`
+	Sparse   bool  `json:"sparse"`
+}
+
+// linkStatsJSON is the OnLinkStats form of s: {"quality" (0 unknown, then
+// 1 good to 4 bad), "label" ("Good"…), "summary" (the numbers behind it),
+// "history" (linkstats.HistoryBins linkStatsBins, oldest first)}.
+func linkStatsJSON(s linkstats.Snapshot) string {
+	out := struct {
+		Quality int32          `json:"quality"`
+		Label   string         `json:"label"`
+		Summary string         `json:"summary"`
+		History []linkStatsBin `json:"history"`
+	}{Quality: int32(s.Quality), Label: s.Quality.String(), History: []linkStatsBin{}}
+	if s.Quality == linkstats.Unknown {
+		b, _ := json.Marshal(out)
+		return string(b)
+	}
+	out.Summary = s.Summary()
+	for _, h := range s.History {
+		bin := linkStatsBin{Expected: h.Expected, Lost: h.Lost}
+		if h.Expected > 0 {
+			bin.Quality = int32(linkstats.LossQuality(h.Loss()))
+			bin.Sparse = h.Expected < linkstats.MinSample
+		}
+		out.History = append(out.History, bin)
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
 }
 
 func (e *Engine) stale(gen uint64) bool {

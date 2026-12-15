@@ -293,3 +293,24 @@ func TestLossQuality(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotSummary(t *testing.T) {
+	for _, tc := range []struct {
+		s    Snapshot
+		want string
+	}{
+		{
+			Snapshot{Loss: 0.004, Expected: 1000, Jitter: 8200 * time.Microsecond, Silence: 900 * time.Millisecond},
+			"loss 0.4% · jitter 8 ms · last packet 0.9 s ago",
+		},
+		{
+			// Idle: no voice, so no jitter; too few keepalives for a rate.
+			Snapshot{Expected: 12, Silence: 3200 * time.Millisecond},
+			"loss — · last packet 3.2 s ago",
+		},
+	} {
+		if got := tc.s.Summary(); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}

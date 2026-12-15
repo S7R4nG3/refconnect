@@ -3,11 +3,13 @@ package mobile
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/S7R4nG3/refconnect/internal/dstar"
+	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 	"github.com/S7R4nG3/refconnect/internal/protocol/dplus"
 )
@@ -52,6 +54,7 @@ type fakeListener struct {
 	link  []int32
 	radio []int32
 	heard string
+	stats []string
 }
 
 func (l *fakeListener) OnLog(line string) { l.mu.Lock(); l.logs = append(l.logs, line); l.mu.Unlock() }
@@ -67,6 +70,32 @@ func (l *fakeListener) OnRadioState(s int32, _ string) {
 }
 func (l *fakeListener) OnActivity(_, _ bool) {}
 func (l *fakeListener) OnHeard(j string)     { l.mu.Lock(); l.heard = j; l.mu.Unlock() }
+func (l *fakeListener) OnLinkStats(j string) {
+	l.mu.Lock()
+	l.stats = append(l.stats, j)
+	l.mu.Unlock()
+}
+
+// linkStats decodes the OnLinkStats reports so far.
+func (l *fakeListener) linkStats(t *testing.T) []linkStatsReport {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]linkStatsReport, len(l.stats))
+	for i, j := range l.stats {
+		if err := json.Unmarshal([]byte(j), &out[i]); err != nil {
+			t.Fatalf("OnLinkStats(%s): %v", j, err)
+		}
+	}
+	return out
+}
+
+type linkStatsReport struct {
+	Quality int32          `json:"quality"`
+	Label   string         `json:"label"`
+	Summary string         `json:"summary"`
+	History []linkStatsBin `json:"history"`
+}
 
 func (l *fakeListener) has(get func(*fakeListener) []int32, want int32) bool {
 	l.mu.Lock()
@@ -475,5 +504,86 @@ func TestSetTimeZone(t *testing.T) {
 	SetTimeZone("Nowhere/Special", 3600) // unknown: fixed offset
 	if _, off := time.Date(2026, 1, 1, 0, 0, 0, 0, time.Local).Zone(); off != 3600 {
 		t.Errorf("fallback offset = %d, want 3600", off)
+	}
+}
+
+// statsReflector is a fakeReflector that measures its link like the real
+// protocol clients.
+type statsReflector struct {
+	*fakeReflector
+	mon linkstats.Monitor
+}
+
+func (r *statsReflector) LinkStats() linkstats.Snapshot { return r.mon.Snapshot(time.Now()) }
+
+// The link quality is reported from link-up, carries the loss graph, and is
+// cleared by Disconnect with no stale report after it.
+func TestLinkStatsReported(t *testing.T) {
+	oldIv := statsInterval
+	statsInterval = 10 * time.Millisecond
+	defer func() { statsInterval = oldIv }()
+	var ref *statsReflector
+	old := newReflector
+	newReflector = func(protocol.Protocol) protocol.Reflector {
+		ref = &statsReflector{fakeReflector: newFakeReflector()}
+		return ref
+	}
+	defer func() { newReflector = old }()
+
+	l := &fakeListener{}
+	e := NewEngine(l)
+	defer e.Shutdown()
+	c := NewLinkConfig()
+	c.Protocol, c.Host, c.Port, c.Module = "DPlus", "w4abc.example.org", 20001, "B"
+	c.TargetCall, c.Repeater = "W4ABC", true
+	c.Callsign = "N4VR"
+	if err := e.Connect(c); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "LinkConnected", func() bool {
+		return l.has(func(l *fakeListener) []int32 { return l.link }, LinkConnected)
+	})
+
+	// A voice stream that skipped 2 of 42 frames: 4.8% loss, Poor. It
+	// ended a moment ago.
+	now := time.Now().Add(-time.Second)
+	ref.mon.Reset(now)
+
+	for i := 0; i < 42; i++ {
+		if i == 10 || i == 11 {
+			continue
+		}
+		ref.mon.Frame(now.Add(time.Duration(i)*20*time.Millisecond), dstar.DVFrame{StreamID: 7, Seq: uint8(i % 21)})
+	}
+	var last linkStatsReport
+	waitFor(t, "a Poor report", func() bool {
+		r := l.linkStats(t)
+		if len(r) == 0 {
+			return false
+		}
+		last = r[len(r)-1]
+		return last.Quality == int32(linkstats.Poor)
+	})
+	if last.Label != "Poor" || !strings.HasPrefix(last.Summary, "loss 4.8% · last packet") {
+		t.Errorf("report = %q %q, want Poor, loss 4.8%%", last.Label, last.Summary)
+	}
+	if len(last.History) != linkstats.HistoryBins {
+		t.Fatalf("history has %d bins, want %d", len(last.History), linkstats.HistoryBins)
+	}
+	if b := last.History[linkstats.HistoryBins-1]; b.Expected != 42 || b.Lost != 2 || b.Quality != int32(linkstats.Poor) || b.Sparse {
+		t.Errorf("current bin = %+v, want 42 expected, 2 lost, Poor, not sparse", b)
+	}
+	if b := last.History[0]; b.Expected != 0 || b.Quality != 0 {
+		t.Errorf("oldest bin = %+v, want empty", b)
+	}
+
+	e.Disconnect()
+	n := len(l.linkStats(t))
+	if r := l.linkStats(t)[n-1]; r.Quality != 0 || len(r.History) != 0 {
+		t.Errorf("report after Disconnect = %+v, want unknown", r)
+	}
+	time.Sleep(5 * statsInterval)
+	if r := l.linkStats(t); len(r) != n {
+		t.Errorf("%d reports after Disconnect, last %+v", len(r)-n, r[len(r)-1])
 	}
 }

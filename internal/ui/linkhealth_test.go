@@ -15,27 +15,6 @@ import (
 	"github.com/S7R4nG3/refconnect/internal/linkstats"
 )
 
-func TestLinkStatsText(t *testing.T) {
-	for _, tc := range []struct {
-		s    linkstats.Snapshot
-		want string
-	}{
-		{
-			linkstats.Snapshot{Loss: 0.004, Expected: 1000, Jitter: 8200 * time.Microsecond, Silence: 900 * time.Millisecond},
-			"loss 0.4% · jitter 8 ms · last packet 0.9 s ago",
-		},
-		{
-			// Idle: no voice, so no jitter; too few keepalives for a rate.
-			linkstats.Snapshot{Expected: 12, Silence: 3200 * time.Millisecond},
-			"loss — · last packet 3.2 s ago",
-		},
-	} {
-		if got := linkStatsText(tc.s); got != tc.want {
-			t.Errorf("got %q, want %q", got, tc.want)
-		}
-	}
-}
-
 // The indicator is hidden without a link, and shows the quality's colour
 // and numbers with one.
 func TestStatusPanelLinkHealth(t *testing.T) {

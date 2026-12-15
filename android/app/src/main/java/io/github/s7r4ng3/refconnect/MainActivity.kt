@@ -248,6 +248,7 @@ private fun StatusCard() {
                 Spacer(Modifier.width(12.dp))
                 Light("TX", act.tx, ColorTX)
             }
+            LinkHealth()
             val radioColor = if (radio.state == Mobile.RadioSilent || radio.state == Mobile.RadioLost) {
                 MaterialTheme.colorScheme.error
             } else {

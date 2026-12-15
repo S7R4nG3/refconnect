@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,6 +40,22 @@ data class HeardRow(
     val message: String,
     val net: Boolean,
     val active: Boolean,
+)
+
+/** One bar of the loss graph: 10 s of packets. [quality] is 0 with none expected. */
+data class LossBin(val expected: Int, val lost: Int, val quality: Int, val sparse: Boolean) {
+    val loss: Float get() = if (expected == 0) 0f else lost.toFloat() / expected
+}
+
+/**
+ * The link quality indicator: [quality] 0 (no link: hidden) or 1 good to 4
+ * bad, the numbers behind it, and the last 5 minutes' loss, oldest first.
+ */
+data class LinkStatsUi(
+    val quality: Int = 0,
+    val label: String = "",
+    val summary: String = "",
+    val history: List<LossBin> = emptyList(),
 )
 
 /**
@@ -81,6 +98,7 @@ object Core : Listener {
     private val _radio = MutableStateFlow(RadioUi())
     private val _activity = MutableStateFlow(Activity())
     private val _heard = MutableStateFlow<List<HeardRow>>(emptyList())
+    private val _linkStats = MutableStateFlow(LinkStatsUi())
     private val _log = MutableStateFlow<List<String>>(emptyList())
     private val _ports = MutableStateFlow<List<RadioPort>>(emptyList())
     private val _btAllowed = MutableStateFlow(true)
@@ -90,6 +108,7 @@ object Core : Listener {
     val radio: StateFlow<RadioUi> = _radio.asStateFlow()
     val activity: StateFlow<Activity> = _activity.asStateFlow()
     val heard: StateFlow<List<HeardRow>> = _heard.asStateFlow()
+    val linkStats: StateFlow<LinkStatsUi> = _linkStats.asStateFlow()
     val log: StateFlow<List<String>> = _log.asStateFlow()
     val ports: StateFlow<List<RadioPort>> = _ports.asStateFlow()
 
@@ -396,5 +415,19 @@ object Core : Listener {
                 active = o.optBoolean("active"),
             )
         }
+    }
+
+    override fun onLinkStats(statsJSON: String) {
+        val o = JSONObject(statsJSON)
+        val hist = o.optJSONArray("history") ?: JSONArray()
+        _linkStats.value = LinkStatsUi(
+            quality = o.optInt("quality"),
+            label = o.optString("label"),
+            summary = o.optString("summary"),
+            history = List(hist.length()) { i ->
+                val b = hist.getJSONObject(i)
+                LossBin(b.optInt("expected"), b.optInt("lost"), b.optInt("quality"), b.optBoolean("sparse"))
+            },
+        )
     }
 }
