@@ -1,3 +1,9 @@
+## v0.20.0 (2026-12-15)
+
+### Feat
+
+- **ui**: link quality indicator with a 5-minute packet loss graph
+
 ## v0.19.1 (2026-12-11)
 
 ### Fix
