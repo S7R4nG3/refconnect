@@ -28,6 +28,7 @@ func parseURL(raw string) *url.URL {
 //	│   Need help? [Logs]                 │  ← footer: help link, log toggle
 //	└─────────────────────────────────────┘
 func buildMainWindow(a *App) fyne.CanvasObject {
+	a.overlay = newFloatLayer()
 	connect := buildConnectPanel(a)
 	status := buildStatusPanel(a)
 	ptt := buildPTTPanel(a)
@@ -67,5 +68,5 @@ func buildMainWindow(a *App) fyne.CanvasObject {
 
 	footer := container.NewBorder(nil, nil, darkControls, container.NewHBox(helpLink, logToggleBtn), centeredNotice)
 
-	return container.NewBorder(nil, footer, nil, nil, logSplit)
+	return a.overlay.wrap(container.NewBorder(nil, footer, nil, nil, logSplit))
 }

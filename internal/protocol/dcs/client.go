@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/S7R4nG3/refconnect/internal/dstar"
+	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
 
@@ -33,15 +34,16 @@ type Client struct {
 	eventCh chan protocol.Event
 
 	stopCh chan struct{}
-	wg     sync.WaitGroup // tracks rxLoop + keepaliveLoop
+	wg     sync.WaitGroup    // tracks rxLoop + keepaliveLoop
+	stats  linkstats.Monitor // health of the far end's traffic, for LinkStats
 
 	// TX state: DCS embeds the full header in every voice packet, so we
 	// cache the current TX header (pre-encoded) and stream ID. txSeq is an
 	// absolute packet counter placed at bytes 58-60 of each outgoing voice
 	// packet.
-	streamID      uint16
-	txHeaderRaw   [dstar.HeaderBytes]byte // pre-encoded header bytes
-	txSeq         uint32
+	streamID    uint16
+	txHeaderRaw [dstar.HeaderBytes]byte // pre-encoded header bytes
+	txSeq       uint32
 
 	// RX dedup: each voice packet carries a header, but we only forward
 	// the first header per stream to avoid resetting the radio's decoder.
@@ -164,6 +166,7 @@ func (c *Client) Connect(cfg protocol.Config) error {
 	log.Printf("dcs: connected from local %s to %s", conn.LocalAddr(), addr)
 	c.setState(protocol.StateConnected, fmt.Sprintf("Linked to %s module %c", cfg.Host, cfg.Module))
 	c.wg.Add(2)
+	c.stats.Reset(time.Now())
 	go c.rxLoop()
 	go c.keepaliveLoop()
 	return nil
@@ -243,6 +246,11 @@ func (c *Client) RxHeaders() <-chan dstar.DVHeader { return c.hdrCh }
 func (c *Client) RxFrames() <-chan dstar.DVFrame   { return c.frmCh }
 func (c *Client) Events() <-chan protocol.Event    { return c.eventCh }
 
+// LinkStats reports the health of the link from the packets received.
+func (c *Client) LinkStats() linkstats.Snapshot { return c.stats.Snapshot(time.Now()) }
+
+var _ linkstats.Reporter = (*Client)(nil)
+
 // rxLoop reads inbound UDP packets and dispatches headers/frames.
 func (c *Client) rxLoop() {
 	defer c.wg.Done()
@@ -272,6 +280,7 @@ func (c *Client) rxLoop() {
 		hdr, frm, sid, err := parsePacket(buf[:n])
 		if err != nil {
 			log.Printf("dcs: parse error: %v", err)
+			c.stats.Control(time.Now())
 			continue
 		}
 		if hdr == nil && frm == nil {
@@ -279,6 +288,14 @@ func (c *Client) rxLoop() {
 		}
 
 		// Voice packet: both hdr and frm are non-nil.
+		switch {
+		case frm != nil: // recorded below, once its stream ID is set
+		case hdr != nil:
+			c.stats.Header(time.Now())
+		default:
+			c.stats.Control(time.Now())
+		}
+
 		if hdr != nil {
 			// Deduplicate: only forward the first header per stream.
 			// DCS has no stream ID, so we track by MYCALL. A new header
@@ -309,6 +326,7 @@ func (c *Client) rxLoop() {
 				c.mu.Unlock()
 				log.Printf("dcs: RX stream end")
 			}
+			c.stats.Frame(time.Now(), *frm)
 			select {
 			case c.frmCh <- *frm:
 			default:
