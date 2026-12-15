@@ -3,6 +3,10 @@ package mobile
 import (
 	"bytes"
 	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -697,5 +701,24 @@ func TestRadioCheckEndedByCloseAndConnect(t *testing.T) {
 	}
 	if err := e.ArmRadioCheck(); err == nil {
 		t.Error("ArmRadioCheck while linking succeeded")
+	}
+}
+
+func TestStartLogFile(t *testing.T) {
+	prev, flags := log.Writer(), log.Flags()
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+	log.SetFlags(0) // as gomobile leaves it
+	dir := t.TempDir()
+	if err := StartLogFile(dir); err != nil {
+		t.Fatal(err)
+	}
+	AppLog("hello from Kotlin")
+	files, _ := filepath.Glob(filepath.Join(dir, "*.log"))
+	if len(files) != 1 {
+		t.Fatalf("log files %v, want one", files)
+	}
+	b, _ := os.ReadFile(files[0])
+	if !regexp.MustCompile(`^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d app: hello from Kotlin\n$`).Match(b) {
+		t.Errorf("log file holds %q, want the app line with its date and time", b)
 	}
 }

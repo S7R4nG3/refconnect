@@ -1,5 +1,9 @@
 package io.github.s7r4ng3.refconnect
 
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,17 +34,24 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.s7r4ng3.refconnect.mobile.Mobile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** A page opened from the Settings list. */
 private enum class SettingsPage { Log, About }
@@ -67,6 +78,7 @@ fun SettingsTab(settings: Settings, theme: ThemeMode, onTheme: (ThemeMode) -> Un
                 page = SettingsPage.Log
             }
         }
+        item { DownloadLogsRow() }
         item {
             NavRow(Icons.Default.Info, "About RefConnect", "Version ${BuildConfig.VERSION_NAME}, source code, licences") {
                 page = SettingsPage.About
@@ -139,7 +151,7 @@ private fun DebugLogCard(settings: Settings) {
             Column(Modifier.weight(1f)) {
                 Text("Debug logging", style = MaterialTheme.typography.bodyLarge)
                 Text(
-                    "Detailed protocol logs to logcat (adb logcat GoLog:I *:S), not the activity log",
+                    "Detailed protocol logs, for reporting a problem; included in Download logs",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -149,13 +161,60 @@ private fun DebugLogCard(settings: Settings) {
     }
 }
 
-/** A Settings row that opens a sub-page. */
+/**
+ * Saves the last 10 days of logs as one text file in Downloads. Android 8–9
+ * can't write there without a storage permission, so it asks where to save.
+ */
 @Composable
-private fun NavRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+private fun DownloadLogsRow() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    fun run(done: String, save: () -> Unit) {
+        saving = true
+        scope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    save(); done
+                } catch (e: Exception) {
+                    "Couldn't save the logs: ${e.message}"
+                }
+            }
+            saving = false
+            Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) run("Logs saved") { LogExport.save(ctx, uri) }
+    }
+    NavRow(
+        ImageVector.vectorResource(R.drawable.ic_download), "Download logs",
+        if (saving) "Saving…" else "Save the last 10 days of logs to Downloads, to report a problem",
+        chevron = false, enabled = !saving,
+    ) {
+        val name = LogExport.fileName()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            run("Logs saved to Downloads") { LogExport.saveToDownloads(ctx, name) }
+        } else {
+            pick.launch(name)
+        }
+    }
+}
+
+/** A Settings row: opens a sub-page (with a chevron), or runs an action. */
+@Composable
+private fun NavRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    chevron: Boolean = true,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     Card(Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp),
+            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(16.dp),
         ) {
             Icon(icon, contentDescription = null)
             Spacer(Modifier.width(16.dp))
@@ -163,7 +222,7 @@ private fun NavRow(icon: ImageVector, title: String, subtitle: String, onClick: 
                 Text(title, style = MaterialTheme.typography.bodyLarge)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall)
             }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+            if (chevron) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
         }
     }
 }

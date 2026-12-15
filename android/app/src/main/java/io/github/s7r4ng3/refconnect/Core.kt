@@ -136,6 +136,16 @@ object Core : Listener {
         // Go on Android starts in UTC; give it the phone's zone (Last Heard times).
         val tz = TimeZone.getDefault()
         Mobile.setTimeZone(tz.id, tz.getOffset(System.currentTimeMillis()) / 1000)
+        // After setTimeZone, so file names and line times are local.
+        try {
+            Mobile.startLogFile(LogExport.dir(app).path)
+            Mobile.appLog(
+                "RefConnect ${BuildConfig.VERSION_NAME} on Android ${Build.VERSION.RELEASE}, " +
+                    "${Build.MANUFACTURER} ${Build.MODEL}",
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "log file: ${e.message}")
+        }
         Mobile.setDebugLog(Settings(app).loadDebugLog())
         engine = Mobile.newEngine(this)
         val filter = IntentFilter().apply {
@@ -433,15 +443,16 @@ object Core : Listener {
             intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
         }
 
-    private fun appendLog(line: String) {
-        Log.i(TAG, line)
+    /** Adds [line] to the activity log; [ownLine] = from Kotlin, so not yet in Go's log file. */
+    private fun appendLog(line: String, ownLine: Boolean = true) {
+        if (ownLine) Mobile.appLog(line) else Log.i(TAG, line)
         val stamped = "${synchronized(timeFmt) { timeFmt.format(Date()) }}  $line"
         _log.update { (listOf(stamped) + it).take(LOG_MAX) }
     }
 
     // --- mobile.Listener: called on Go goroutines, must not block. ---
 
-    override fun onLog(line: String) = appendLog(line)
+    override fun onLog(line: String) = appendLog(line, ownLine = false) // Go logged it already
 
     override fun onLinkState(state: Int, text: String) {
         _link.value = LinkUi(state, text)
