@@ -73,13 +73,19 @@ class BridgeSession private constructor(
         private const val TAG = "RefConnect"
         private const val CONNECT_TIMEOUT_MS = 3000
 
-        /** The bridge's port-picker entry, or null in release builds. */
-        fun port(): RadioPort? {
+        /**
+         * The bridge's port-picker entries (an Icom radio, or a TH-D75 bridged
+         * with `-baud 115200`); none in release builds.
+         */
+        fun ports(): List<RadioPort> {
             val addr = BuildConfig.SERIAL_BRIDGE
-            if (addr.isEmpty()) return null
-            return RadioPort(
-                null, 0, "Serial bridge $addr", score = 1, isRadio = false, bridge = addr,
-                radioName = "Radio via serial bridge", // the bridge doesn't say which
+            if (addr.isEmpty()) return emptyList()
+            // The bridge doesn't say which radio it has.
+            return listOf(
+                RadioPort(null, 0, "Serial bridge $addr", score = 1, isRadio = false, bridge = addr,
+                    radioName = "Radio via serial bridge"),
+                RadioPort(null, 0, "Serial bridge $addr · TH-D75 (MMDVM)", score = 0, isRadio = false, bridge = addr,
+                    radioName = "TH-D75 via serial bridge", mmdvm = true),
             )
         }
 

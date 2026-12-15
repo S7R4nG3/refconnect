@@ -58,8 +58,10 @@ class UsbSession private constructor(
         private const val TAG = "RefConnect"
         private const val WRITE_TIMEOUT_MS = 1000
 
-        // DV Gateway Terminal: 38400 baud 8N1 (internal/radio/serial.go).
+        // DV Gateway Terminal: 38400 baud 8N1 (internal/radio/serial.go);
+        // MMDVM (TH-D75): 115200 (internal/radio/mmdvm.go).
         private const val BAUD = 38400
+        private const val MMDVM_BAUD = 115200
 
         fun open(context: Context, rp: RadioPort, engine: Engine): UsbSession {
             val usb = context.getSystemService(UsbManager::class.java)
@@ -69,7 +71,7 @@ class UsbSession private constructor(
             val conn = usb.openDevice(dev) ?: throw IOException("can't open ${rp.label} (permission?)")
             try {
                 port.open(conn)
-                port.setParameters(BAUD, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+                port.setParameters(if (rp.mmdvm) MMDVM_BAUD else BAUD, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
                 // The desktop's serial library asserts DTR and RTS on open;
                 // match it.
                 port.setDTR(true)

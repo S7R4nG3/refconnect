@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -54,6 +55,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -246,19 +248,13 @@ private fun StatusCard() {
                 Spacer(Modifier.width(12.dp))
                 Light("TX", act.tx, ColorTX)
             }
-            val radioColor = if (radio.state == Mobile.RadioSilent) {
+            val radioColor = if (radio.state == Mobile.RadioSilent || radio.state == Mobile.RadioLost) {
                 MaterialTheme.colorScheme.error
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             }
             Text(radio.text, color = radioColor, style = MaterialTheme.typography.bodyMedium)
-            if (radio.state == Mobile.RadioSilent) {
-                Text(
-                    "IC-705: MENU > 2 > DV GW > Gateway Select = External Gateway (USB (B)), " +
-                        "then MENU > 2 > DV GW > <<Terminal Mode>>.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            radio.hint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
     }
 }
@@ -391,19 +387,32 @@ private fun RepeaterFields(form: Form, enabled: Boolean, update: (Form) -> Unit)
 
 @Composable
 private fun RadioCard(ports: List<RadioPort>, port: RadioPort?, enabled: Boolean, onSelect: (RadioPort) -> Unit) {
+    val btAllowed by Core.btAllowed.collectAsStateWithLifecycle()
+    val btPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        Core.refreshPorts()
+    }
     Card(Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (ports.isEmpty()) {
-                Text(
-                    "No radio found. Connect the IC-705's USB port with an OTG cable.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                Dropdown("Radio port", ports, port ?: ports[0], { it.label }, enabled, Modifier.weight(1f), onSelect)
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (ports.isEmpty()) {
+                    Text(
+                        "No radio found. Connect an IC-705 or TH-D75 by USB with an OTG cable, " +
+                            "or pair a TH-D75 in Android's Bluetooth settings.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Dropdown("Radio port", ports, port ?: ports[0], { it.label }, enabled, Modifier.weight(1f), onSelect)
+                }
+                IconButton(onClick = { Core.refreshPorts() }, enabled = enabled) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Rescan radios")
+                }
             }
-            IconButton(onClick = { Core.refreshPorts() }, enabled = enabled) {
-                Icon(Icons.Default.Refresh, contentDescription = "Rescan USB")
+            // Android 12+ asks before an app may see paired Bluetooth devices.
+            if (!btAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                TextButton(onClick = { btPermission.launch(Manifest.permission.BLUETOOTH_CONNECT) }, enabled = enabled) {
+                    Text("Use a TH-D75 over Bluetooth")
+                }
             }
         }
     }

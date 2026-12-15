@@ -1,7 +1,7 @@
 // Package mobile is the RefConnect core for the Android app, bound to
 // Kotlin with `gomobile bind` (see android/README.md). It links a radio,
-// whose USB serial port the app opens and passes in as a SerialPort, to a
-// reflector or repeater gateway, reusing the desktop app's protocol
+// whose USB serial port or Bluetooth socket the app opens and passes in as
+// a SerialPort, to a reflector or repeater gateway, reusing the desktop app's protocol
 // clients, router and Last Heard list.
 //
 // Only gomobile-friendly types cross the API: strings, bools, int32,
@@ -43,7 +43,8 @@ const (
 	RadioClosed    int32 = 0
 	RadioOpen      int32 = 1 // open, no reply from the radio yet
 	RadioAnswering int32 = 2 // the radio is answering polls
-	RadioSilent    int32 = 3 // no reply for 5 s: not in DV Gateway Terminal mode?
+	RadioSilent    int32 = 3 // no reply: not in DV Gateway Terminal / Reflector TERM mode?
+	RadioLost      int32 = 4 // closed because the port failed or the radio stopped answering
 )
 
 // txText is the slow-data text message sent with each transmission, as on
@@ -190,7 +191,7 @@ type Engine struct {
 	l Listener
 
 	mu     sync.Mutex
-	radio  *radio.SerialRadio // nil when closed
+	radio  radio.RadioInterface // nil when closed
 	stream *portStream
 	ref    protocol.Reflector // nil when not linking or linked
 	linked bool               // ref finished connecting
@@ -248,6 +249,53 @@ func (e *Engine) OpenRadio(p SerialPort, name string) error {
 	return nil
 }
 
+// OpenMMDVMRadio starts the MMDVM protocol (Kenwood TH-D75 in Reflector
+// TERM mode) on an open port: a Bluetooth socket, or a USB serial port at
+// 115200 8N1. It returns at once and the handshake runs in the background,
+// so start feeding the port's bytes to Feed straight away. If the link
+// fails or the radio stops answering, the radio closes with RadioLost and
+// the app may open a new port to reconnect.
+func (e *Engine) OpenMMDVMRadio(p SerialPort, name string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.radio != nil {
+		return errors.New("radio is already open")
+	}
+	s := newPortStream(p)
+	r := radio.NewMMDVMRadio()
+	r.Notify = func(msg string) { e.logf("%s", msg) }
+	r.OnResponding = func(ok bool) {
+		if ok {
+			e.l.OnRadioState(RadioAnswering, "Radio answering")
+		} else if e.current(r) {
+			e.l.OnRadioState(RadioSilent, "No reply from the radio — is it in Reflector TERM mode?")
+			e.logf("No reply from the radio. On the TH-D75: Menu 985 (DV Gateway interface) = Bluetooth or USB to match the connection, then Menu 650 = Reflector TERM Mode.")
+		}
+	}
+	r.OnLost = func(reason string) {
+		if e.current(r) { // not after PortGone, which closed it already
+			e.logf("%s", reason)
+			e.closeRadio(RadioLost, "Radio connection lost")
+		}
+	}
+	if err := r.OpenStream(s, radio.Config{Port: name}); err != nil {
+		s.Close() //nolint:errcheck
+		return err
+	}
+	e.radio, e.stream = r, s
+	e.l.OnRadioState(RadioOpen, "Radio open on "+name)
+	e.logf("Radio opened on %s", name)
+	e.startRouterLocked()
+	return nil
+}
+
+// current reports whether r is still the open radio.
+func (e *Engine) current(r radio.RadioInterface) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.radio == r
+}
+
 // Feed passes bytes read from the serial port to the radio. It blocks
 // until they are taken, and is a no-op when the radio is closed.
 func (e *Engine) Feed(data []byte) {
@@ -270,11 +318,14 @@ func (e *Engine) PortGone() {
 	}
 	s.gone()
 	e.logf("Radio disconnected.")
-	e.CloseRadio()
+	e.closeRadio(RadioLost, "Radio disconnected")
 }
 
 // CloseRadio stops routing and closes the radio and its port.
-func (e *Engine) CloseRadio() {
+func (e *Engine) CloseRadio() { e.closeRadio(RadioClosed, "Radio closed") }
+
+// closeRadio closes the radio, reporting state (RadioClosed or RadioLost).
+func (e *Engine) closeRadio(state int32, text string) {
 	e.mu.Lock()
 	if e.radio == nil {
 		e.mu.Unlock()
@@ -291,8 +342,10 @@ func (e *Engine) CloseRadio() {
 	r.Close() //nolint:errcheck
 	e.heard.EndAll(false)
 	e.l.OnActivity(false, false)
-	e.l.OnRadioState(RadioClosed, "Radio closed")
-	e.logf("Radio closed.")
+	e.l.OnRadioState(state, text)
+	if state == RadioClosed {
+		e.logf("Radio closed.")
+	}
 }
 
 // Connect starts linking to a reflector or repeater gateway and returns at

@@ -29,7 +29,8 @@ import java.util.TimeZone
 import kotlin.concurrent.thread
 
 data class LinkUi(val state: Int = Mobile.LinkDisconnected, val text: String = "Disconnected")
-data class RadioUi(val state: Int = Mobile.RadioClosed, val text: String = "Radio closed")
+/** [hint] says how to put the radio in gateway mode, when it isn't answering. */
+data class RadioUi(val state: Int = Mobile.RadioClosed, val text: String = "Radio closed", val hint: String? = null)
 data class Activity(val rx: Boolean = false, val tx: Boolean = false)
 data class HeardRow(
     val time: String,
@@ -50,6 +51,7 @@ object Core : Listener {
     private const val TAG = "RefConnect"
     private const val ACTION_USB_PERMISSION = "io.github.s7r4ng3.refconnect.USB_PERMISSION"
     private const val LOG_MAX = 500
+    private const val REOPEN_DELAY_MS = 3000L
 
     private lateinit var app: Context
     private lateinit var engine: Engine
@@ -65,12 +67,23 @@ object Core : Listener {
     // The open radio's name, shown in place of the engine's "Radio answering".
     @Volatile private var radioName: String? = null
 
+    // The session's radio port, reopened when its link is lost. Set on the
+    // main thread.
+    @Volatile private var sessionPort: RadioPort? = null
+    private var opening = false // a reopen is in progress
+    private var reopenAttempts = 0
+    private val reopenRunnable = Runnable { tryReopen() }
+
+    // The radio has stopped answering polls (and hasn't answered since).
+    @Volatile private var silent = false
+
     private val _link = MutableStateFlow(LinkUi())
     private val _radio = MutableStateFlow(RadioUi())
     private val _activity = MutableStateFlow(Activity())
     private val _heard = MutableStateFlow<List<HeardRow>>(emptyList())
     private val _log = MutableStateFlow<List<String>>(emptyList())
     private val _ports = MutableStateFlow<List<RadioPort>>(emptyList())
+    private val _btAllowed = MutableStateFlow(true)
     private val _active = MutableStateFlow(false)
 
     val link: StateFlow<LinkUi> = _link.asStateFlow()
@@ -79,6 +92,9 @@ object Core : Listener {
     val heard: StateFlow<List<HeardRow>> = _heard.asStateFlow()
     val log: StateFlow<List<String>> = _log.asStateFlow()
     val ports: StateFlow<List<RadioPort>> = _ports.asStateFlow()
+
+    /** False when Android 12+ hasn't let us see paired Bluetooth devices yet. */
+    val btAllowed: StateFlow<Boolean> = _btAllowed.asStateFlow()
 
     /** True from Connect until Disconnect. */
     val active: StateFlow<Boolean> = _active.asStateFlow()
@@ -101,7 +117,9 @@ object Core : Listener {
     }
 
     fun refreshPorts() {
-        _ports.value = UsbRadios.list(app) + listOfNotNull(BridgeSession.port())
+        _btAllowed.value = BluetoothRadios.allowed(app) || !BluetoothRadios.available(app)
+        _ports.value = (UsbRadios.list(app) + BluetoothRadios.list(app)).sortedByDescending { it.score } +
+            BridgeSession.ports()
     }
 
     /**
@@ -110,6 +128,10 @@ object Core : Listener {
      */
     fun connect(port: RadioPort?, cfg: LinkConfig) {
         if (_active.value) return
+        if (opening) {
+            appendLog("Still closing the last radio connection — try again in a moment.")
+            return
+        }
         try {
             cfg.check() // before asking for the radio or starting the service
         } catch (e: Exception) {
@@ -130,23 +152,35 @@ object Core : Listener {
         }
 
         everLinked = false
+        silent = false
+        sessionPort = port
+        reopenAttempts = 0
         _active.value = true
         LinkService.start(app)
-        if (port?.bridge != null) {
-            // Opening the bridge is network I/O: not on the main thread.
+        if (port != null && blocksToOpen(port)) {
             thread(name = "connect") { startSession(port, cfg) }
         } else {
             startSession(port, cfg)
         }
     }
 
+    /** Opening the bridge or a Bluetooth socket blocks: not on the main thread. */
+    private fun blocksToOpen(port: RadioPort) = port.bridge != null || port.bt != null
+
     private fun startSession(port: RadioPort?, cfg: LinkConfig) {
         if (port == null) {
             appendLog("No radio selected — linking without a radio.")
-        } else if (!openRadio(port)) {
-            _active.value = false
-            LinkService.stop(app)
-            return
+        } else {
+            val err = openRadio(port)
+            if (err != null) {
+                appendLog("Radio open error: $err")
+                main.post {
+                    _active.value = false
+                    sessionPort = null
+                    LinkService.stop(app)
+                }
+                return
+            }
         }
         if (!_active.value) { // Disconnect while the bridge was connecting
             closeRadio()
@@ -163,30 +197,87 @@ object Core : Listener {
 
     fun disconnect() {
         pendingConnect = null
+        main.removeCallbacks(reopenRunnable)
+        sessionPort = null
         engine.disconnect()
         closeRadio()
         _active.value = false
         LinkService.stop(app)
     }
 
-    private fun openRadio(port: RadioPort): Boolean {
+    /** Opens [port] and hands it to the engine; returns the error, if any. */
+    private fun openRadio(port: RadioPort): String? {
         val s = try {
-            port.bridge?.let { BridgeSession.open(it, engine) } ?: UsbSession.open(app, port, engine)
+            when {
+                port.bt != null -> BluetoothSession.open(port.bt, engine)
+                port.bridge != null -> BridgeSession.open(port.bridge, engine)
+                else -> UsbSession.open(app, port, engine)
+            }
         } catch (e: Exception) {
-            appendLog("Radio open error: ${e.message}")
-            return false
+            return e.message ?: e.toString()
         }
         radioName = port.radioName // before the engine can report it answering
         try {
-            engine.openRadio(s, port.label)
+            if (port.mmdvm) engine.openMMDVMRadio(s, port.label) else engine.openRadio(s, port.label)
         } catch (e: Exception) {
             s.close()
-            appendLog("Radio open error: ${e.message}")
-            return false
+            return e.message ?: e.toString()
         }
         s.start() // feed the engine only once it has the radio
         session = s
-        return true
+        return null
+    }
+
+    /**
+     * The session's radio link was lost (unplugged, out of Bluetooth range,
+     * powered off, or stopped answering): try to reopen it every few seconds
+     * until it's back or the session ends. A USB radio is also reopened as
+     * soon as it's plugged back in ([radioAttached]).
+     */
+    private fun scheduleReopen() {
+        if (!_active.value || sessionPort == null) return
+        main.removeCallbacks(reopenRunnable)
+        main.postDelayed(reopenRunnable, REOPEN_DELAY_MS)
+    }
+
+    private fun tryReopen() {
+        if (!_active.value || session != null || opening) return
+        refreshPorts()
+        val want = sessionPort
+        val usb = app.getSystemService(UsbManager::class.java)
+        val port = _ports.value.firstOrNull { p ->
+            (if (want != null) p.sameRadio(want) else p.isRadio && p.device != null) &&
+                p.device?.let { usb.hasPermission(it) } != false
+        }
+        if (port == null) {
+            scheduleReopen() // not plugged in / not paired: look again later
+            return
+        }
+        reopenAttempts++
+        if (reopenAttempts == 1 || reopenAttempts % 10 == 0) {
+            appendLog("Reopening ${port.label}…" + if (reopenAttempts > 1) " (attempt $reopenAttempts)" else "")
+        }
+        opening = true
+        val done = { err: String? ->
+            opening = false
+            if (err == null) {
+                reopenAttempts = 0
+            } else {
+                if (reopenAttempts == 1) appendLog("Radio open error: $err — retrying.")
+                scheduleReopen()
+            }
+        }
+        if (blocksToOpen(port)) {
+            thread(name = "reopen") {
+                val err = openRadio(port)
+                main.post {
+                    if (!_active.value && err == null) closeRadio() // Disconnect while connecting
+                    done(err)
+                }
+            }
+        } else {
+            done(openRadio(port))
+        }
     }
 
     private fun closeRadio() {
@@ -221,17 +312,15 @@ object Core : Listener {
     }
 
     /**
-     * A USB device was plugged in. During a session that lost its radio,
-     * reopen the best radio port if we may use it (accepting the "Open
+     * A USB device was plugged in. During a session that lost its radio (or
+     * started without one), reopen it if we may use it (accepting the "Open
      * RefConnect?" prompt grants that).
      */
     fun radioAttached() {
         refreshPorts()
         if (!_active.value || session != null) return
-        val usb = app.getSystemService(UsbManager::class.java)
-        val port = _ports.value.firstOrNull { p -> p.isRadio && p.device?.let { usb.hasPermission(it) } == true } ?: return
-        appendLog("Radio plugged back in — reopening ${port.label}.")
-        openRadio(port)
+        main.removeCallbacks(reopenRunnable)
+        tryReopen()
     }
 
     private fun usbDevice(intent: Intent): UsbDevice? =
@@ -263,8 +352,31 @@ object Core : Listener {
     }
 
     override fun onRadioState(state: Int, text: String) {
+        when (state) {
+            Mobile.RadioSilent -> silent = true
+            Mobile.RadioAnswering -> silent = false
+        }
         val name = radioName
-        _radio.value = RadioUi(state, if (state == Mobile.RadioAnswering && name != null) name else text)
+        val shown = when {
+            state == Mobile.RadioAnswering && name != null -> name
+            state == Mobile.RadioLost && _active.value -> "$text — reconnecting…"
+            else -> text
+        }
+        val hint = if (silent && (state == Mobile.RadioSilent || state == Mobile.RadioLost)) hintFor(sessionPort) else null
+        _radio.value = RadioUi(state, shown, hint)
+        if (state == Mobile.RadioLost) {
+            session = null // the engine has closed it
+            main.post { scheduleReopen() }
+        }
+    }
+
+    /** How to put [port]'s radio into gateway mode (settings from the wiki). */
+    private fun hintFor(port: RadioPort?): String = when {
+        port?.mmdvm == true ->
+            "TH-D75: set Menu 985 (DV Gateway interface) to ${if (port.bt != null) "Bluetooth" else "USB"}, " +
+                "then Menu 650 (DV Gateway Mode) to Reflector TERM Mode."
+        else -> "IC-705: MENU > 2 > DV GW > Gateway Select = External Gateway (USB (B)), " +
+            "then MENU > 2 > DV GW > <<Terminal Mode>>."
     }
 
     override fun onActivity(rx: Boolean, tx: Boolean) {

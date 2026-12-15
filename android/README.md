@@ -70,11 +70,19 @@ The About page (Settings > About RefConnect) lists the bundled open-source compo
 
 ## Using it
 
+**Icom IC-705 (USB)**
+
 1. Radio: DV mode, then `MENU > 2 > DV GW > Gateway Select` = **External Gateway (USB (B))**, then `MENU > 2 > DV GW > <<Terminal Mode>>`.
 2. Connect the IC-705's USB-B port to the phone with an OTG cable. Accept "Open RefConnect?" (tick *always* to skip the prompt next time).
 3. Enter your callsign, pick the reflector and module, and tap **Connect**.
 
-If the status shows *No reply from the radio*, the radio is not in Terminal Mode, or the wrong port is selected.
+**Kenwood TH-D75 (Bluetooth or USB-C)**
+
+1. Radio: `[985] Menu > Configuration > Interface > DV Gateway` = **Bluetooth** (or **USB** for a cable), then `[650] Menu > Digital > DV Gateway > DV Gateway Mode` = **Reflector TERM Mode**.
+2. Bluetooth: put the radio in pairing mode and pair it from the phone's Bluetooth settings (the phone starts the pairing, as with a computer). In RefConnect, tap **Use a TH-D75 over Bluetooth** once to allow access to paired devices; the radio is then listed as *Kenwood TH-D75 · Bluetooth*. USB-C: connect it with an OTG cable as for the IC-705.
+3. Pick it as the radio port and tap **Connect**.
+
+If the status shows *No reply from the radio*, the radio is not in Terminal Mode / Reflector TERM mode, or the wrong port is selected. If the radio drops off during a session (unplugged, out of Bluetooth range, powered off), the link to the reflector stays up and RefConnect keeps reopening the radio every few seconds until it's back.
 
 ## Testing without a radio
 
@@ -96,7 +104,7 @@ The emulator can't pass USB through (QEMU's USB passthrough is unusable on Apple
 go run ./cmd/serialbridge          # finds the DV data port; or -port /dev/cu.usbmodem…3
 ```
 
-In the app, pick **Serial bridge 10.0.2.2:5705** as the radio port (10.0.2.2 is the emulator's name for the computer's loopback) and Connect. The bridge passes the radio's bytes through untouched, so everything from the DV Gateway Terminal protocol up (polls, RX/TX, routing, Last Heard) is the real thing; only the USB layer (permission prompt, usb-serial-for-android, replug) is skipped. It opens the serial port only while the app is connected, serves one client at a time, and `-v` hex-dumps the traffic.
+In the app, pick **Serial bridge 10.0.2.2:5705** as the radio port (or **… · TH-D75 (MMDVM)** for a TH-D75 on USB-C, bridged with `go run ./cmd/serialbridge -baud 115200`) (10.0.2.2 is the emulator's name for the computer's loopback) and Connect. The bridge passes the radio's bytes through untouched, so everything from the DV Gateway Terminal protocol up (polls, RX/TX, routing, Last Heard) is the real thing; only the USB layer (permission prompt, usb-serial-for-android, replug) is skipped. It opens the serial port only while the app is connected, serves one client at a time, and `-v` hex-dumps the traffic.
 
 To use the bridge from a phone on the same network instead, run it with `-listen 0.0.0.0:5705` and build with `./gradlew assembleDebug -Prefconnect.bridge=<computer's IP>:5705`. Release builds have no bridge entry.
 

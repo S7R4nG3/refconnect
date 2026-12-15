@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RefConnect privacy policy</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --code: #f2f2f4; --muted: #6e6e73; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161618; --fg: #e8e8ea; --code: #26262a; --muted: #a1a1a6; } }
+  body { background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif;
+         max-width: 46rem; margin: 2rem auto; padding: 0 16px; }
+  code { background: var(--code); padding: 1px 4px; border-radius: 4px; }
+  .muted { color: var(--muted); }
+  li { margin: 0.25rem 0; }
+</style>
+</head>
+<body>
+<h1>RefConnect privacy policy</h1>
+<p class="muted">Effective 14 December 2026</p>
+
+<p>This policy covers the RefConnect app for Android, a D-STAR reflector and repeater client
+for licensed amateur radio operators, published by
+<a href="https://github.com/S7R4nG3">S7R4nG3</a> as an
+<a href="https://github.com/S7R4nG3/refconnect">open-source project</a>.</p>
+
+<h2>In short</h2>
+<p>RefConnect has no accounts, advertising, analytics or crash reporting, and the developer
+runs no server that receives your data. The only data that leaves your phone goes to the
+amateur radio services you choose to connect to, because D-STAR linking can't work without
+it.</p>
+
+<h2>What is sent, and to whom</h2>
+<ul>
+  <li><strong>The reflector or repeater you link to</strong> receives your callsign and
+  suffix. While you transmit, it also receives what your radio sends: digitally encoded
+  voice, a short text message, and any GPS position your radio is set to include. The
+  reflector relays this to every station linked to it, and many reflectors publish
+  "last heard" dashboards that list callsigns.</li>
+  <li><strong>The DPlus authentication server</strong> (<code>auth.dstargateway.org</code>)
+  receives your callsign when you link to a DPlus (REF) reflector. It checks that the
+  callsign is registered on the D-STAR network.</li>
+  <li><strong>The ircDDB network</strong> (<code>openquad.net</code>) receives your callsign
+  when you connect, so that your gateway can be found. Each time you transmit, it also
+  receives your callsign, the route, the time and your text message, and ircDDB publishes
+  these on public last-heard pages.</li>
+  <li>Like any internet service, each of these sees your phone's <strong>IP
+  address</strong>.</li>
+</ul>
+<p>These services are run by third parties in the amateur radio community under their own
+policies. The developer doesn't operate or control them. Amateur radio is a public service:
+anyone may hear your transmissions, and in most countries they may not be encrypted. Don't
+send anything over D-STAR that you wouldn't say on the air.</p>
+
+<h2>What stays on your phone</h2>
+<p>Your settings (callsign, suffix, reflector, module, repeater details and theme) are
+stored in the app's private storage. The Last Heard list and the log are kept in memory
+and are cleared when the app closes. If you have turned on Android's backup, it may
+include the app's settings in your Google account backup. Uninstalling the app deletes
+everything it stored.</p>
+
+<h2>Permissions</h2>
+<ul>
+  <li><strong>Internet and network state</strong>, to reach reflectors, repeaters and
+  ircDDB.</li>
+  <li><strong>USB</strong>, for a radio connected by cable. The app asks before it opens a
+  USB device.</li>
+  <li><strong>Nearby devices (Bluetooth connect)</strong>, only to connect to a Kenwood
+  TH-D75 you've already paired in Android's Bluetooth settings. The app doesn't scan for
+  devices or use Bluetooth to work out your location.</li>
+  <li><strong>Notifications, foreground service and wake lock</strong>, to keep the link
+  running and show its status while the screen is off.</li>
+</ul>
+<p>The app doesn't use your phone's location, microphone, camera or contacts. The only GPS
+position it relays is the one your radio includes in its own transmission.</p>
+
+<h2>Children</h2>
+<p>RefConnect is a tool for licensed amateur radio operators and isn't directed at
+children.</p>
+
+<h2>Changes</h2>
+<p>If this policy changes, the new version will be posted on this page with a new
+effective date.</p>
+
+<h2>Contact</h2>
+<p>For questions about this policy, open an issue at
+<a href="https://github.com/S7R4nG3/refconnect/issues">github.com/S7R4nG3/refconnect/issues</a>.</p>
+</body>
+</html>

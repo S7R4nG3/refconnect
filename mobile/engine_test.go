@@ -216,14 +216,86 @@ func TestPortGoneClosesRadio(t *testing.T) {
 	if !p.isClosed() {
 		t.Error("port not closed after PortGone")
 	}
-	if !l.has(func(l *fakeListener) []int32 { return l.radio }, RadioClosed) {
-		t.Error("no RadioClosed state")
+	if !l.has(func(l *fakeListener) []int32 { return l.radio }, RadioLost) {
+		t.Error("no RadioLost state")
 	}
 	e.Feed([]byte{0x03, 0x03, 0x00, 0xFF}) // must not block or panic
 	if err := e.OpenRadio(&fakePort{}, "IC-705"); err != nil {
 		t.Errorf("reopen after PortGone: %v", err)
 	}
 	e.Shutdown()
+}
+
+// fakeD75 is a TH-D75 in Reflector TERM mode behind the SerialPort the app
+// would pass in: it answers the engine's MMDVM commands through Feed.
+type fakeD75 struct {
+	fakePort
+	e  *Engine
+	rx []byte
+}
+
+func (d *fakeD75) Write(b []byte) error {
+	d.fakePort.Write(b) //nolint:errcheck
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.rx = append(d.rx, b...)
+	for len(d.rx) >= 3 && d.rx[0] == 0xE0 && len(d.rx) >= int(d.rx[1]) {
+		cmd := d.rx[2]
+		d.rx = d.rx[d.rx[1]:]
+		var reply []byte
+		switch cmd {
+		case 0x00: // GET_VERSION
+			reply = append([]byte{0xE0, 0, 0x00, 1}, "TH-D75"...)
+			reply[1] = byte(len(reply))
+		case 0x01: // GET_STATUS
+			reply = []byte{0xE0, 0x07, 0x01, 0x01, 0, 0, 10}
+		case 0x02, 0x03, 0x04: // SET_CONFIG, SET_MODE, SET_FREQ
+			reply = []byte{0xE0, 0x04, 0x70, cmd}
+		}
+		if reply != nil {
+			go d.e.Feed(reply) // as the app's reader thread would
+		}
+	}
+	return nil
+}
+
+func TestOpenMMDVMRadioAnswersAndReopens(t *testing.T) {
+	l := &fakeListener{}
+	e := NewEngine(l)
+	defer e.Shutdown()
+	radioStates := func(l *fakeListener) []int32 { return l.radio }
+	waitLong := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	d := &fakeD75{e: e}
+	if err := e.OpenMMDVMRadio(d, "TH-D75 (Bluetooth)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.OpenRadio(&fakePort{}, "again"); err == nil {
+		t.Error("OpenRadio succeeded with the D75 open")
+	}
+	waitLong("RadioAnswering", func() bool { return l.has(radioStates, RadioAnswering) })
+
+	e.PortGone() // Bluetooth dropped
+	waitLong("RadioLost", func() bool { return l.has(radioStates, RadioLost) })
+	if !d.isClosed() {
+		t.Error("port not closed after PortGone")
+	}
+
+	// The app reconnects with a new socket.
+	d2 := &fakeD75{e: e}
+	if err := e.OpenMMDVMRadio(d2, "TH-D75 (Bluetooth)"); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	waitLong("polls on the new port", func() bool { return bytes.Contains(d2.written(), []byte{0xE0, 0x03, 0x01}) })
 }
 
 func TestLinkedTransmissionReachesReflectorAndHeard(t *testing.T) {
