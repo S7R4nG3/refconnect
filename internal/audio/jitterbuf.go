@@ -16,9 +16,9 @@ import (
 // retrieve the next frame in sequence order (blocks until one is available
 // or the buffer is flushed).
 type JitterBuffer struct {
-	mu     sync.Mutex
-	depth  int
-	slots  []slot
+	mu      sync.Mutex
+	depth   int
+	slots   []slot
 	nextSeq uint8
 	readyCh chan dstar.DVFrame
 	stopCh  chan struct{}

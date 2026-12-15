@@ -80,8 +80,8 @@ func EncodeDPRSFrames(sentence string, startSeq uint8) [][3]byte {
 type DPRSDecoder struct {
 	// halfSeg holds the first 3 unscrambled bytes of a 6-byte segment while
 	// we wait for the second frame.
-	halfSeg    [3]byte
-	haveHalf   bool
+	halfSeg  [3]byte
+	haveHalf bool
 	// buf is the running payload accumulated from segment bodies. A sentence
 	// is considered complete once it contains a "$$CRC" prefix and a "\r".
 	buf []byte

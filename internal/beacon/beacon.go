@@ -28,13 +28,13 @@ func Send(refl protocol.Reflector, srcCall, rpt1, rpt2, dprsSentence string) (ds
 	}
 
 	hdr := dstar.DVHeader{
-		Flag1:    0x00, // forwarded, not TX-direction
-		Flag2:    0x00,
-		Flag3:    0x00,
-		RPT2:     dstar.PadCallsign(rpt2, 8),
-		RPT1:     dstar.PadCallsign(rpt1, 8),
-		YourCall: dstar.CQCall,
-		MyCall:   dstar.PadCallsign(srcCall, 8),
+		Flag1:        0x00, // forwarded, not TX-direction
+		Flag2:        0x00,
+		Flag3:        0x00,
+		RPT2:         dstar.PadCallsign(rpt2, 8),
+		RPT1:         dstar.PadCallsign(rpt1, 8),
+		YourCall:     dstar.CQCall,
+		MyCall:       dstar.PadCallsign(srcCall, 8),
 		MyCallSuffix: "    ",
 	}
 	if err := refl.SendHeader(hdr); err != nil {

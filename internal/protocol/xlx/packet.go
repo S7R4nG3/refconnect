@@ -50,8 +50,8 @@ func buildConnectPacket(callsign string, module byte) []byte {
 	pkt[9] = versionMajor
 	pkt[10] = versionMinor
 	pkt[11] = versionRevision
-	pkt[12] = module     // modules string: single module letter
-	pkt[13] = 0x00       // null-terminate the modules string
+	pkt[12] = module // modules string: single module letter
+	pkt[13] = 0x00   // null-terminate the modules string
 	// pkt[14-38] = 0x00 (already zero; pkt[38] is the required null terminator)
 	return pkt
 }

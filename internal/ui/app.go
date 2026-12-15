@@ -38,7 +38,7 @@ type App struct {
 	cfg     *config.Config
 	version string // running release tag, e.g. "v0.12.0"
 
-	radio          radio.RadioInterface
+	radio           radio.RadioInterface
 	reflector       protocol.Reflector
 	reflectorModule byte   // target module on the reflector (e.g. 'C')
 	reflectorCall   string // reflector D-STAR callsign (e.g. "REF001")
@@ -97,9 +97,9 @@ type App struct {
 
 	// APRS beacon lifecycle. The ticker runs while a reflector is connected
 	// and aprsEnabled is true; stopAPRSCh signals it to exit.
-	aprsMu      sync.Mutex
-	stopAPRSCh  chan struct{}
-	aprsIS      *aprs.APRSISClient
+	aprsMu     sync.Mutex
+	stopAPRSCh chan struct{}
+	aprsIS     *aprs.APRSISClient
 
 	// wake prevents the host from sleeping while a reflector link is up.
 	// Held between connect() and disconnect().
@@ -140,8 +140,8 @@ func Run(cfg *config.Config, version string) {
 	// AddListener callback fires immediately on registration, so it must
 	// run inside SetOnStarted (not on the main goroutine).
 	a.fyneApp.Lifecycle().SetOnStarted(func() {
-		a.statusText.Set("Disconnected")     //nolint:errcheck
-		a.linkState.Set("Disconnected")      //nolint:errcheck
+		a.statusText.Set("Disconnected")    //nolint:errcheck
+		a.linkState.Set("Disconnected")     //nolint:errcheck
 		a.aprsEnabled.Set(cfg.APRS.Enabled) //nolint:errcheck
 		a.aprsEnabled.AddListener(binding.NewDataListener(func() {
 			on, _ := a.aprsEnabled.Get()

@@ -6,13 +6,13 @@ package dstar
 // DVHeader is the decoded 41-byte D-STAR DV header.
 // Callsign fields are 8 characters, space-padded on the right.
 type DVHeader struct {
-	Flag1       byte
-	Flag2       byte
-	Flag3       byte
-	RPT2        string // 8-char repeater/reflector callsign (outbound)
-	RPT1        string // 8-char repeater callsign (local)
-	YourCall    string // 8-char destination ("CQCQCQ  " for CQ)
-	MyCall      string // 8-char source callsign
+	Flag1        byte
+	Flag2        byte
+	Flag3        byte
+	RPT2         string // 8-char repeater/reflector callsign (outbound)
+	RPT1         string // 8-char repeater callsign (local)
+	YourCall     string // 8-char destination ("CQCQCQ  " for CQ)
+	MyCall       string // 8-char source callsign
 	MyCallSuffix string // 4-char suffix appended to MyCall
 
 	// StreamID identifies the network stream an RX header arrived on; 0 when
@@ -23,10 +23,10 @@ type DVHeader struct {
 // DVFrame is a single 12-byte D-STAR DV voice frame.
 // It carries 72 bits of AMBE+2 compressed audio and 24 bits of slow data.
 type DVFrame struct {
-	Seq      uint8    // 0–20 within a transmission; wraps at 21
-	AMBE     [9]byte  // 72-bit AMBE+2 voice payload
-	SlowData [3]byte  // 3 bytes of slow-data (see slowdata.go)
-	End      bool     // true if this is the last frame of the transmission
+	Seq      uint8   // 0–20 within a transmission; wraps at 21
+	AMBE     [9]byte // 72-bit AMBE+2 voice payload
+	SlowData [3]byte // 3 bytes of slow-data (see slowdata.go)
+	End      bool    // true if this is the last frame of the transmission
 
 	// StreamID identifies the network stream an RX frame arrived on; 0 when
 	// unknown. It lets the router tell a stalled stream resuming from a new

@@ -134,7 +134,7 @@ func TestAPRSPasscode(t *testing.T) {
 		want int16
 	}{
 		{"N0CALL", 13023},
-		{"n0call", 13023}, // case-insensitive
+		{"n0call", 13023},   // case-insensitive
 		{"N0CALL-5", 13023}, // SSID stripped
 	}
 	for _, tt := range tests {

@@ -121,8 +121,8 @@ type Router struct {
 	// txMu serializes user-voice TX (txLoop) against synthetic beacon TX
 	// (SendBeacon). It is held from header through End-of-stream so beacons
 	// never interleave mid-transmission.
-	txMu    sync.Mutex
-	txBusy  bool
+	txMu   sync.Mutex
+	txBusy bool
 
 	// gps caches the last GPS fix extracted from the radio's outbound
 	// slow-data stream. Populated whenever the user keys up a radio with
@@ -135,7 +135,7 @@ type Router struct {
 	// end-of-stream when no GPS fix was decoded, so we can see exactly what
 	// the radio embedded — a $$CRC sentence, raw NMEA, a text message, or
 	// nothing. Reset on each header.
-	slowDump    []byte
+	slowDump     []byte
 	gotFixThisTX bool
 
 	// RX transmission state, owned by rxLoop.

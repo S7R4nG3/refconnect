@@ -23,13 +23,13 @@ import (
 )
 
 const (
-	DefaultServer    = "openquad.net"
-	DefaultPort      = 9007
-	gatewayChan      = "#dstar"
-	pingInterval     = 60 * time.Second
-	reconnectDelay   = 15 * time.Second
-	nickInUseDelay   = 30 * time.Second // wait for server to expire ghost nick
-	dialTimeout      = 10 * time.Second
+	DefaultServer  = "openquad.net"
+	DefaultPort    = 9007
+	gatewayChan    = "#dstar"
+	pingInterval   = 60 * time.Second
+	reconnectDelay = 15 * time.Second
+	nickInUseDelay = 30 * time.Second // wait for server to expire ghost nick
+	dialTimeout    = 10 * time.Second
 )
 
 // State represents the ircDDB registration state.
@@ -72,7 +72,7 @@ type Client struct {
 	nick         string // IRC nick: 8-char D-STAR callsign with spaces→underscores
 	state        atomic.Int32
 	eventCh      chan Event
-	sendCh       chan string  // outbound IRC lines queued by AnnounceUser
+	sendCh       chan string // outbound IRC lines queued by AnnounceUser
 	stopMu       sync.Mutex
 	stopCh       chan struct{}
 	registeredCh chan struct{} // closed once StateRegistered is first reached
@@ -84,7 +84,9 @@ type Client struct {
 // New creates a Client for the given 8-char D-STAR gateway callsign.
 //
 // ircDDB nick convention (observed from live #dstar channel):
-//   <lowercase_base_callsign>-<module_number>
+//
+//	<lowercase_base_callsign>-<module_number>
+//
 // where module letter maps to a 1-based number (A=1, B=2, … Z=26).
 // Example: "KR4GCQ D" → base "kr4gcq", module 'D'=4 → nick "kr4gcq-4"
 // A space suffix (bare callsign) defaults to module A → nick "kr4gcq-1".
