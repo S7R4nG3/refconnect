@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/S7R4nG3/refconnect/internal/dstar"
+	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
 
@@ -23,17 +24,18 @@ const (
 // Client implements protocol.Reflector for XLX reflectors using xlxd-compatible
 // DSVT voice framing.
 type Client struct {
-	mu       sync.Mutex
-	conn     *net.UDPConn
-	cfg      protocol.Config
-	state    atomic.Int32
+	mu    sync.Mutex
+	conn  *net.UDPConn
+	cfg   protocol.Config
+	state atomic.Int32
 
 	hdrCh   chan dstar.DVHeader
 	frmCh   chan dstar.DVFrame
 	eventCh chan protocol.Event
 
 	stopCh         chan struct{}
-	wg             sync.WaitGroup // tracks rxLoop + keepaliveLoop
+	wg             sync.WaitGroup    // tracks rxLoop + keepaliveLoop
+	stats          linkstats.Monitor // health of the far end's traffic, for LinkStats
 	streamID       uint16
 	rxStreamID     uint16 // current inbound stream ID for dedup
 	rxStreamActive bool
@@ -115,6 +117,7 @@ func (c *Client) Connect(cfg protocol.Config) error {
 
 	c.setState(protocol.StateConnected, fmt.Sprintf("Linked to XLX %s module %c", cfg.Host, cfg.Module))
 	c.wg.Add(2)
+	c.stats.Reset(time.Now())
 	go c.rxLoop()
 	go c.keepaliveLoop()
 	return nil
@@ -181,6 +184,11 @@ func (c *Client) RxHeaders() <-chan dstar.DVHeader { return c.hdrCh }
 func (c *Client) RxFrames() <-chan dstar.DVFrame   { return c.frmCh }
 func (c *Client) Events() <-chan protocol.Event    { return c.eventCh }
 
+// LinkStats reports the health of the link from the packets received.
+func (c *Client) LinkStats() linkstats.Snapshot { return c.stats.Snapshot(time.Now()) }
+
+var _ linkstats.Reporter = (*Client)(nil)
+
 func (c *Client) rxLoop() {
 	defer c.wg.Done()
 	c.mu.Lock()
@@ -204,8 +212,17 @@ func (c *Client) rxLoop() {
 		hdr, frm, err := parsePacket(buf[:n])
 		var crcErr *dstar.CRCError
 		if err != nil && !errors.As(err, &crcErr) {
+			c.stats.Control(time.Now())
 			continue
 		}
+		switch {
+		case frm != nil: // recorded below, once its stream ID is set
+		case hdr != nil:
+			c.stats.Header(time.Now())
+		default:
+			c.stats.Control(time.Now())
+		}
+
 		if hdr != nil {
 			// XLX servers re-transmit headers throughout a transmission.
 			// Only forward the FIRST header per stream to avoid resetting
@@ -246,6 +263,7 @@ func (c *Client) rxLoop() {
 				c.rxStreamActive = false
 				c.mu.Unlock()
 			}
+			c.stats.Frame(time.Now(), *frm)
 			select {
 			case c.frmCh <- *frm:
 			default:

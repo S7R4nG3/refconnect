@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/S7R4nG3/refconnect/internal/dstar"
+	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
 
@@ -25,7 +26,7 @@ const (
 	// linkTimeout: no packets from the far end for this long means the link
 	// is gone (gateways and reflectors send keepalives every few seconds).
 	linkTimeout = 30 * time.Second
-	udpReadBuf        = 4096
+	udpReadBuf  = 4096
 	// rxStreamExpiry: an inbound stream not heard from for this long is
 	// forgotten, so a later header with its ID is forwarded again.
 	rxStreamExpiry = 5 * time.Second
@@ -44,16 +45,17 @@ type Client struct {
 	eventCh chan protocol.Event
 
 	stopCh           chan struct{}
-	wg               sync.WaitGroup // tracks rxLoop + keepaliveLoop
+	wg               sync.WaitGroup    // tracks rxLoop + keepaliveLoop
+	stats            linkstats.Monitor // health of the far end's traffic, for LinkStats
 	streamID         [2]byte
 	rxKeepaliveCount int
 	// rxStreams holds the inbound streams whose header has been forwarded,
 	// with when each was last heard, for header dedup. A REF reflector
 	// sends a dongle link every module's traffic, so streams interleave.
-	rxStreams        map[[2]byte]time.Time
-	lastRX           time.Time
-	linkLost         bool
-	readOnly         bool // login answered OKRO
+	rxStreams map[[2]byte]time.Time
+	lastRX    time.Time
+	linkLost  bool
+	readOnly  bool // login answered OKRO
 }
 
 // New returns a new DPlus client.
@@ -212,6 +214,7 @@ func (c *Client) Connect(cfg protocol.Config) error {
 	log.Printf("dplus: connected from local %s to %s", conn.LocalAddr(), addr)
 	c.setState(protocol.StateConnected, msg)
 	c.wg.Add(2)
+	c.stats.Reset(time.Now())
 	go c.rxLoop()
 	go c.keepaliveLoop()
 	return nil
@@ -293,6 +296,11 @@ func (c *Client) RxHeaders() <-chan dstar.DVHeader { return c.hdrCh }
 func (c *Client) RxFrames() <-chan dstar.DVFrame   { return c.frmCh }
 func (c *Client) Events() <-chan protocol.Event    { return c.eventCh }
 
+// LinkStats reports the health of the link from the packets received.
+func (c *Client) LinkStats() linkstats.Snapshot { return c.stats.Snapshot(time.Now()) }
+
+var _ linkstats.Reporter = (*Client)(nil)
+
 // rxLoop reads inbound DPlus UDP packets.
 func (c *Client) rxLoop() {
 	defer c.wg.Done()
@@ -340,6 +348,7 @@ func (c *Client) rxLoop() {
 		}
 		// Count and occasionally log keepalives; log everything else.
 		if n == 3 && buf[0] == 0x03 && buf[1] == 0x60 {
+			c.stats.Control(time.Now())
 			c.mu.Lock()
 			c.rxKeepaliveCount++
 			cnt := c.rxKeepaliveCount
@@ -360,8 +369,17 @@ func (c *Client) rxLoop() {
 		var crcErr *dstar.CRCError
 		if err != nil && !errors.As(err, &crcErr) {
 			log.Printf("dplus: parse error: %v", err)
+			c.stats.Control(time.Now())
 			continue
 		}
+		switch {
+		case frm != nil: // recorded below, once its stream ID is set
+		case hdr != nil:
+			c.stats.Header(time.Now())
+		default:
+			c.stats.Control(time.Now())
+		}
+
 		if hdr != nil {
 			// Extract stream ID (bytes 14-15) for deduplication.
 			// The reflector re-sends headers periodically (~every 420ms)
@@ -415,6 +433,7 @@ func (c *Client) rxLoop() {
 				}
 				c.mu.Unlock()
 			}
+			c.stats.Frame(time.Now(), *frm)
 			select {
 			case c.frmCh <- *frm:
 			default:

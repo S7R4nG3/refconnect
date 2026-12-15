@@ -19,6 +19,7 @@ import (
 	"github.com/S7R4nG3/refconnect/internal/aprs"
 	"github.com/S7R4nG3/refconnect/internal/config"
 	"github.com/S7R4nG3/refconnect/internal/ircddb"
+	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 	"github.com/S7R4nG3/refconnect/internal/protocol/dcs"
 	"github.com/S7R4nG3/refconnect/internal/protocol/dextra"
@@ -69,6 +70,14 @@ type App struct {
 	txActive    binding.Bool
 	linkState   binding.String
 	aprsEnabled binding.Bool
+
+	// overlay floats cards over the whole window (the link quality graph);
+	// set by buildMainWindow, nil in tests that build a single panel.
+	overlay *floatLayer
+
+	// onLinkStats shows the link's health in the status panel; set by
+	// buildStatusPanel, called on the UI thread (see linkhealth.go).
+	onLinkStats func(linkstats.Snapshot)
 
 	// heard is the Last Heard list shown in the status panel.
 	heard heardList
@@ -150,6 +159,7 @@ func Run(cfg *config.Config, version string) {
 			}
 		}))
 		go a.checkForUpdate()
+		go a.pollLinkStats()
 	})
 
 	a.theme = newRefconnectTheme(cfg.UI.Theme)
@@ -374,6 +384,7 @@ func (a *App) disconnect() {
 		a.linkState.Set("Disconnected") //nolint:errcheck
 		a.rxActive.Set(false)           //nolint:errcheck
 		a.txActive.Set(false)           //nolint:errcheck
+		a.refreshLinkStats()
 	})
 	a.heard.endAll(true)
 	a.heard.endAll(false)

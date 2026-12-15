@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/S7R4nG3/refconnect/internal/dstar"
+	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
 
@@ -38,7 +39,8 @@ type Client struct {
 	eventCh chan protocol.Event
 
 	stopCh         chan struct{}
-	wg             sync.WaitGroup // tracks rxLoop + keepaliveLoop
+	wg             sync.WaitGroup    // tracks rxLoop + keepaliveLoop
+	stats          linkstats.Monitor // health of the far end's traffic, for LinkStats
 	streamID       uint16
 	rxStreamID     uint16 // current inbound stream ID for dedup
 	rxStreamActive bool
@@ -127,6 +129,7 @@ func (c *Client) Connect(cfg protocol.Config) error {
 
 	c.setState(protocol.StateConnected, fmt.Sprintf("Linked to %s module %c", cfg.Host, cfg.Module))
 	c.wg.Add(2)
+	c.stats.Reset(time.Now())
 	go c.rxLoop()
 	go c.keepaliveLoop()
 	return nil
@@ -196,6 +199,11 @@ func (c *Client) RxHeaders() <-chan dstar.DVHeader { return c.hdrCh }
 func (c *Client) RxFrames() <-chan dstar.DVFrame   { return c.frmCh }
 func (c *Client) Events() <-chan protocol.Event    { return c.eventCh }
 
+// LinkStats reports the health of the link from the packets received.
+func (c *Client) LinkStats() linkstats.Snapshot { return c.stats.Snapshot(time.Now()) }
+
+var _ linkstats.Reporter = (*Client)(nil)
+
 // rxLoop reads inbound UDP packets and dispatches them to hdrCh/frmCh.
 func (c *Client) rxLoop() {
 	defer c.wg.Done()
@@ -219,6 +227,7 @@ func (c *Client) rxLoop() {
 
 		// Keepalive: 9 bytes ending in 0x00 — skip silently.
 		if n == 9 && buf[8] == 0x00 {
+			c.stats.Control(time.Now())
 			continue
 		}
 		if dextraLogRXPackets {
@@ -231,8 +240,17 @@ func (c *Client) rxLoop() {
 		var crcErr *dstar.CRCError
 		if err != nil && !errors.As(err, &crcErr) {
 			log.Printf("dextra: parse error: %v", err)
+			c.stats.Control(time.Now())
 			continue
 		}
+		switch {
+		case frm != nil: // recorded below, once its stream ID is set
+		case hdr != nil:
+			c.stats.Header(time.Now())
+		default:
+			c.stats.Control(time.Now())
+		}
+
 		if hdr != nil {
 			// DExtra servers re-transmit the header packet periodically
 			// throughout a transmission.  Only forward the FIRST header for
@@ -275,6 +293,7 @@ func (c *Client) rxLoop() {
 				c.mu.Unlock()
 				log.Printf("dextra: RX stream end")
 			}
+			c.stats.Frame(time.Now(), *frm)
 			select {
 			case c.frmCh <- *frm:
 			default:

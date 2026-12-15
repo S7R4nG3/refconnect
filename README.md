@@ -16,6 +16,7 @@ A D-STAR reflector client for macOS, Windows, and Linux that connects your D-STA
 - Supports ICOM (DV Gateway Terminal) and Kenwood (MMDVM) radio protocols
 - Automatic radio detection — recognises the Icom IC-705, ID-52 and ID-52 PLUS and the Kenwood TH-D75 (USB, or Bluetooth on Linux and Windows), picks the right port and protocol, and probes unidentified ports for an Icom radio (e.g. an IC-9700 on its DATA jack via a USB-serial cable)
 - Warns when the radio isn't answering (usually not in DV Gateway Terminal mode) and shows the menu steps to fix it
+- Link quality indicator — green, yellow, orange or red, from the packet loss, jitter and keepalives on your link, to spot network trouble
 - Last Heard list — time, callsign, the station's slow-data text message and target, with RX/TX lights for live activity
 - Only the linked module's traffic reaches your radio — other modules on the same reflector or repeater are filtered out
 - Radio Check — hear how you sound: while disconnected, your next transmission plays back on your radio as soon as you unkey
@@ -122,6 +123,25 @@ ui:
 5. **Transmit** — Key up on your radio! Welcome to D-STAR!
 
 If the radio is found but doesn't answer, the hint under the port selector turns into a warning with the menu steps for your model — the usual cause is the radio not being in DV Gateway Terminal mode.
+
+### Link quality
+
+While linked, a coloured dot under the link state rates the connection, with the numbers behind it:
+
+- **Packet loss** over the last minute, from gaps in the voice frames' sequence numbers and from missed keepalives. It shows **—** until there are enough packets to give a meaningful rate (an idle link only gets a keepalive every few seconds).
+- **Jitter**: how unevenly voice frames arrive, when there's been voice in the last minute.
+- **Last packet**: how long since anything arrived from the reflector or repeater.
+
+| Dot | Means |
+|---|---|
+| 🟢 Good | under 1% loss, and keepalives arriving on time |
+| 🟡 Fair | 1–3% loss, or a keepalive late |
+| 🟠 Poor | 3–10% loss, or two or more keepalives missed in a row |
+| 🔴 Bad | 10% or more loss, or nothing received for several keepalive intervals (at least 10 s) |
+
+Hover over the dot to see a graph of the last 5 minutes' packet loss, a bar for every 10 seconds in the same colours. Faded bars come from only a few packets, such as an idle link's keepalives, where a single lost packet makes a large percentage.
+
+Voice loss counts packets lost anywhere between the transmitting station and you. If only one station sounds choppy and the dot drops to yellow or worse while they talk, the problem is probably their connection; if everyone does, it's more likely yours. Loss of what *you* send can't be measured, since the reflector doesn't acknowledge it.
 
 ### Last Heard
 
