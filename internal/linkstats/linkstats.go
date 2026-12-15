@@ -8,7 +8,10 @@
 //     transmitting station and us, not only on our own link.
 //   - Keepalives: the far end sends them on a steady cadence, learned from
 //     the gaps between them; a gap of several intervals with nothing at all
-//     received means keepalives were lost.
+//     received means keepalives were lost, unless they turn up late (phone
+//     networks often hold packets back for a second or more), so a gap's
+//     loss is only counted once the keepalives after it show how many
+//     really went missing.
 //
 // Loss of what we send can't be measured: none of the protocols acknowledge
 // voice frames.
@@ -54,6 +57,11 @@ const (
 	maxKeepalive     = 30 * time.Second
 	keepaliveSamples = 15
 	minGapSamples    = 3
+	gapRun           = 3 // gaps averaged per sample of the cadence
+
+	// settleAfter is how many keepalive intervals after a silence its
+	// missed keepalives may still turn up late before they count as lost.
+	settleAfter = 2
 
 	// badSilence is the longest silence rated Bad regardless of the
 	// keepalive interval (links are declared lost after 30 s).
@@ -107,9 +115,11 @@ type Snapshot struct {
 	// KeepaliveInterval is the far end's keepalive cadence as learned so far.
 	KeepaliveInterval time.Duration
 
-	// History is the loss in each HistoryBin of the last HistoryBins, oldest
-	// first; the last bin is the one in progress. A silence still going on
-	// isn't in it yet: its missed keepalives are counted when it ends.
+	// History is the loss in each of the last HistoryBins HistoryBins of
+	// clock time (:00–:10, :10–:20, …), oldest first; the last bin is the
+	// one in progress, and bins before it no longer change. A silence still
+	// going on isn't in it yet: its missed keepalives are counted, in the
+	// second it ended, once it settles a few seconds later.
 	History [HistoryBins]Sample
 }
 
@@ -141,11 +151,23 @@ type Monitor struct {
 	voiceSinceCtl bool
 	gaps          []time.Duration // recent keepalive gaps, oldest first
 
+	gap pendingGap // the last silence's loss, until settled
+
 	streams   map[uint16]*stream
 	jitter    float64 // ns
 	lastVoice time.Time
 
 	buckets [int(HistoryBins * HistoryBin / time.Second)]bucket
+}
+
+// pendingGap is a silence whose missed keepalives may yet turn up late.
+// Its loss is counted only when it settles: settleAfter keepalive intervals
+// after it ended, or sooner if voice or another silence comes first.
+type pendingGap struct {
+	from, end time.Time // the last packet before it, and the one ending it
+	sec       int64     // the bucket its loss goes in: the second it ended
+	lost      int       // keepalives still missing; 0 = nothing pending
+	got       int       // keepalives received since it ended, that one included
 }
 
 type stream struct {
@@ -169,6 +191,7 @@ func (m *Monitor) Reset(now time.Time) {
 	m.streams = nil
 	m.jitter, m.lastVoice = 0, time.Time{}
 	m.buckets = [len(m.buckets)]bucket{}
+	m.gap = pendingGap{}
 }
 
 // Control records a keepalive or other non-voice packet.
@@ -176,6 +199,7 @@ func (m *Monitor) Control(now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.arrived(now)
+	m.reconcile(now)
 	if !m.lastControl.IsZero() && !m.voiceSinceCtl {
 		if g := now.Sub(m.lastControl); g > 0 {
 			m.gaps = append(m.gaps, g)
@@ -195,6 +219,7 @@ func (m *Monitor) Header(now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.arrived(now)
+	m.settle() // keepalives can't be told apart from voice timing
 }
 
 // Frame records a voice frame; its StreamID must be set.
@@ -202,6 +227,7 @@ func (m *Monitor) Frame(now time.Time, f dstar.DVFrame) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.arrived(now)
+	m.settle() // keepalives can't be told apart from voice timing
 	m.voiceSinceCtl = true
 	m.lastVoice = now
 
@@ -252,17 +278,59 @@ func (m *Monitor) advance(now time.Time, s *stream, seq uint8) {
 	}
 }
 
-// arrived counts keepalives missed during the silence that now ends.
+// arrived notes the keepalives missed during the silence that now ends,
+// pending until the keepalives after it show whether they were only late.
 func (m *Monitor) arrived(now time.Time) {
+	m.settleDue(now)
 	if !m.last.IsZero() {
 		iv := m.interval()
 		if g := now.Sub(m.last); g > iv*3/2 {
-			m.count(now, 0, int(math.Round(float64(g)/float64(iv)))-1)
+			m.settle()
+			m.gap = pendingGap{
+				from: m.last, end: now, sec: now.Unix(),
+				lost: int(math.Round(float64(g)/float64(iv))) - 1,
+			}
 		}
 	}
 	if now.After(m.last) {
 		m.last = now
 	}
+}
+
+// reconcile takes a keepalive arriving at now off the pending silence's
+// loss if it shows one of the missed keepalives was only late: more have
+// now arrived since the silence began than its keepalive slots allow.
+func (m *Monitor) reconcile(now time.Time) {
+	if m.gap.lost == 0 {
+		return
+	}
+	m.gap.got++
+	slots := int(math.Round(float64(now.Sub(m.gap.from)) / float64(m.interval())))
+	m.gap.lost = min(m.gap.lost, max(slots-m.gap.got, 0))
+}
+
+// settleDue settles the pending silence once its late keepalives have had
+// settleAfter intervals to turn up.
+func (m *Monitor) settleDue(now time.Time) {
+	if m.gap.lost > 0 && now.Sub(m.gap.end) >= settleAfter*m.interval() {
+		m.settle()
+	}
+}
+
+// settle counts the pending silence's missed keepalives as lost, in the
+// second it ended (if that is still in the history).
+func (m *Monitor) settle() {
+	if m.gap.lost == 0 {
+		return
+	}
+	b := &m.buckets[m.gap.sec%int64(len(m.buckets))]
+	if b.sec < m.gap.sec { // an older second's: start this one
+		*b = bucket{sec: m.gap.sec}
+	}
+	if b.sec == m.gap.sec { // not yet reused for a newer second
+		b.lost += m.gap.lost
+	}
+	m.gap.lost = 0
 }
 
 // count adds to the current second's bucket. lost may be negative to undo
@@ -277,12 +345,24 @@ func (m *Monitor) count(now time.Time, got, lost int) {
 	b.lost = max(b.lost+lost, 0)
 }
 
-// interval is the far end's keepalive cadence: the median recent gap.
+// interval is the far end's keepalive cadence: the median recent gap,
+// each averaged over a run of gapRun gaps. A keepalive held up by the
+// network makes one gap long and the next short; averaging the run evens
+// that out, where single gaps from a jittery link (a phone's) skew the
+// median short.
 func (m *Monitor) interval() time.Duration {
 	if len(m.gaps) < minGapSamples {
 		return defaultKeepalive
 	}
-	g := slices.Clone(m.gaps)
+	run := min(gapRun, len(m.gaps))
+	g := make([]time.Duration, 0, len(m.gaps)-run+1)
+	for i := 0; i+run <= len(m.gaps); i++ {
+		var sum time.Duration
+		for _, d := range m.gaps[i : i+run] {
+			sum += d
+		}
+		g = append(g, sum/time.Duration(run))
+	}
 	slices.Sort(g)
 	return min(max(g[len(g)/2], minKeepalive), maxKeepalive)
 }
@@ -292,6 +372,7 @@ func (m *Monitor) Snapshot(now time.Time) Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.settleDue(now)
 	s := Snapshot{Silence: -1, KeepaliveInterval: m.interval()}
 	if m.last.IsZero() {
 		return s
@@ -301,16 +382,23 @@ func (m *Monitor) Snapshot(now time.Time) Snapshot {
 	got, lost := 0, 0
 	nowSec := now.Unix()
 	from := now.Add(-Window).Unix()
+	// Bins are fixed to the clock, not counted back from now, so a past
+	// bar keeps its value rather than shifting a second at a time.
 	binSecs := int64(HistoryBin / time.Second)
+	nowBin := nowSec / binSecs
 	for _, b := range m.buckets {
-		if b.sec > nowSec || b.sec <= nowSec-HistoryBins*binSecs {
+		if b.sec > nowSec {
 			continue
 		}
 		if b.sec > from {
 			got += b.got
 			lost += b.lost
 		}
-		h := &s.History[HistoryBins-1-(nowSec-b.sec)/binSecs]
+		age := nowBin - b.sec/binSecs
+		if age >= HistoryBins {
+			continue
+		}
+		h := &s.History[HistoryBins-1-age]
 		h.Expected += b.got + b.lost
 		h.Lost += b.lost
 	}
