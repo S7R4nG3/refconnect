@@ -12,11 +12,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -29,16 +33,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-/** The Settings tab: app preferences, with About as a sub-page. */
+/** A page opened from the Settings list. */
+private enum class SettingsPage { Log, About }
+
+/** The Settings tab: app preferences, with the activity log and About as sub-pages. */
 @Composable
 fun SettingsTab(theme: ThemeMode, onTheme: (ThemeMode) -> Unit) {
-    var aboutOpen by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = aboutOpen) { aboutOpen = false }
-    if (aboutOpen) {
-        AboutScreen(onBack = { aboutOpen = false })
-        return
+    var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    BackHandler(enabled = page != null) { page = null }
+    when (page) {
+        SettingsPage.Log -> { LogScreen(onBack = { page = null }); return }
+        SettingsPage.About -> { AboutScreen(onBack = { page = null }); return }
+        null -> {}
     }
     LazyColumn(
         contentPadding = PaddingValues(12.dp),
@@ -46,7 +57,43 @@ fun SettingsTab(theme: ThemeMode, onTheme: (ThemeMode) -> Unit) {
         modifier = Modifier.fillMaxSize(),
     ) {
         item { AppearanceCard(theme, onTheme) }
-        item { AboutRow { aboutOpen = true } }
+        item {
+            NavRow(Icons.AutoMirrored.Filled.List, "Activity log", "Link, radio and reflector events") {
+                page = SettingsPage.Log
+            }
+        }
+        item {
+            NavRow(Icons.Default.Info, "About RefConnect", "Version ${BuildConfig.VERSION_NAME}, source code, licences") {
+                page = SettingsPage.About
+            }
+        }
+    }
+}
+
+/** The activity log, opened from Settings; [onBack] returns there. */
+@Composable
+private fun LogScreen(onBack: () -> Unit) {
+    val lines by Core.log.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize()) {
+        SubPageHeader("Activity log", onBack)
+        LazyColumn(
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(lines) {
+                Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+/** A Settings sub-page's title row, with a back arrow. */
+@Composable
+fun SubPageHeader(title: String, onBack: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(4.dp)) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+        Spacer(Modifier.width(4.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge)
     }
 }
 
@@ -69,21 +116,19 @@ private fun AppearanceCard(theme: ThemeMode, onTheme: (ThemeMode) -> Unit) {
     }
 }
 
+/** A Settings row that opens a sub-page. */
 @Composable
-private fun AboutRow(onClick: () -> Unit) {
+private fun NavRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp),
         ) {
-            Icon(Icons.Default.Info, contentDescription = null)
+            Icon(icon, contentDescription = null)
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text("About RefConnect", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "Version ${BuildConfig.VERSION_NAME}, source code, licences",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall)
             }
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
         }

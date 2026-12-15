@@ -31,9 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Refresh
@@ -78,6 +76,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -163,14 +162,10 @@ private fun RefConnectScreen(settings: Settings, theme: ThemeMode, onTheme: (The
             NavigationBar {
                 NavigationBarItem(
                     selected = tab == 0, onClick = { tab = 0 },
-                    icon = { Icon(Icons.Default.Home, null) }, label = { Text("Link") },
+                    icon = { Icon(painterResource(R.drawable.ic_tab_link), null) }, label = { Text("Link") },
                 )
                 NavigationBarItem(
                     selected = tab == 1, onClick = { tab = 1 },
-                    icon = { Icon(Icons.AutoMirrored.Filled.List, null) }, label = { Text("Log") },
-                )
-                NavigationBarItem(
-                    selected = tab == 2, onClick = { tab = 2 },
                     icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") },
                 )
             }
@@ -179,7 +174,6 @@ private fun RefConnectScreen(settings: Settings, theme: ThemeMode, onTheme: (The
         Box(Modifier.padding(padding)) {
             when (tab) {
                 0 -> LinkTab(settings)
-                1 -> LogTab()
                 else -> SettingsTab(theme, onTheme)
             }
         }
@@ -509,16 +503,6 @@ private fun HeardItem(row: HeardRow) {
             )
         }
         HorizontalDivider(Modifier.padding(top = 6.dp))
-    }
-}
-
-@Composable
-private fun LogTab() {
-    val lines by Core.log.collectAsStateWithLifecycle()
-    LazyColumn(contentPadding = PaddingValues(12.dp), modifier = Modifier.fillMaxSize()) {
-        items(lines) {
-            Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-        }
     }
 }
 
