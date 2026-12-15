@@ -2,6 +2,7 @@ package linkstats
 
 import (
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -267,7 +268,8 @@ func TestHistory(t *testing.T) {
 
 	nowBin := HistoryBins - 1
 	agoBins := func(at time.Time) int {
-		return nowBin - int(now.Unix()-at.Unix())/int(HistoryBin/time.Second)
+		bin := int64(HistoryBin / time.Second)
+		return nowBin - int(now.Unix()/bin-at.Unix()/bin)
 	}
 	var total Sample
 	for i, h := range s.History {
@@ -401,5 +403,38 @@ func TestPendingSilenceSettledByVoice(t *testing.T) {
 	m.Frame(last.Add(4100*time.Millisecond), dstar.DVFrame{StreamID: 1})
 	if lost, _ := lossAt(&m, last.Add(4100*time.Millisecond)); lost != 3 {
 		t.Errorf("lost %d, want 3", lost)
+	}
+}
+
+// A finished bar keeps its value as time goes on: bins are fixed to the
+// clock, so only the one in progress changes.
+func TestHistoryBinsStayPut(t *testing.T) {
+	var m Monitor
+	m.Reset(t0)
+	// Keepalives every 2 s for a minute, with loss in the bin :20–:30.
+	at := t0
+	for i := 1; i <= 30; i++ {
+		at = t0.Add(time.Duration(i) * 2 * time.Second)
+		if i == 11 || i == 12 {
+			continue // two lost
+		}
+		m.Control(at)
+	}
+	first := m.Snapshot(at)
+	for sec := 1; sec <= 9; sec++ { // the same minute, a second at a time
+		now := at.Add(time.Duration(sec) * time.Second)
+		s := m.Snapshot(now)
+		if !slices.Equal(s.History[:HistoryBins-1], first.History[:HistoryBins-1]) {
+			t.Fatalf("%d s on, finished bins changed:\n%v\nwas\n%v", sec, s.History, first.History)
+		}
+	}
+	// :20–:30 is the 4th bin back from :60–:70, the one in progress.
+	if h := first.History[HistoryBins-1-4]; h.Lost != 2 || h.Expected != 5 {
+		t.Errorf("bin :20–:30 = %+v, want 2 of 5 lost", h)
+	}
+	// Ten seconds on, everything has moved exactly one bin left.
+	next := m.Snapshot(at.Add(HistoryBin))
+	if !slices.Equal(next.History[:HistoryBins-1], first.History[1:]) {
+		t.Errorf("after one bin:\n%v\nwant\n%v", next.History[:HistoryBins-1], first.History[1:])
 	}
 }

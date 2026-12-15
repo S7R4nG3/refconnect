@@ -117,9 +117,11 @@ type Snapshot struct {
 	// KeepaliveInterval is the far end's keepalive cadence as learned so far.
 	KeepaliveInterval time.Duration
 
-	// History is the loss in each HistoryBin of the last HistoryBins, oldest
-	// first; the last bin is the one in progress. A silence still going on
-	// isn't in it yet: its missed keepalives are counted when it ends.
+	// History is the loss in each of the last HistoryBins HistoryBins of
+	// clock time (:00–:10, :10–:20, …), oldest first; the last bin is the
+	// one in progress, and bins before it no longer change. A silence still
+	// going on isn't in it yet: its missed keepalives are counted, in the
+	// second it ended, once it settles a few seconds later.
 	History [HistoryBins]Sample
 }
 
@@ -398,16 +400,23 @@ func (m *Monitor) Snapshot(now time.Time) Snapshot {
 	got, lost := 0, 0
 	nowSec := now.Unix()
 	from := now.Add(-Window).Unix()
+	// Bins are fixed to the clock, not counted back from now, so a past
+	// bar keeps its value rather than shifting a second at a time.
 	binSecs := int64(HistoryBin / time.Second)
+	nowBin := nowSec / binSecs
 	for _, b := range m.buckets {
-		if b.sec > nowSec || b.sec <= nowSec-HistoryBins*binSecs {
+		if b.sec > nowSec {
 			continue
 		}
 		if b.sec > from {
 			got += b.got
 			lost += b.lost
 		}
-		h := &s.History[HistoryBins-1-(nowSec-b.sec)/binSecs]
+		age := nowBin - b.sec/binSecs
+		if age >= HistoryBins {
+			continue
+		}
+		h := &s.History[HistoryBins-1-age]
 		h.Expected += b.got + b.lost
 		h.Lost += b.lost
 	}

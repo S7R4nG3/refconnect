@@ -545,8 +545,14 @@ func TestLinkStatsReported(t *testing.T) {
 	})
 
 	// A voice stream that skipped 2 of 42 frames: 4.8% loss, Poor. It
-	// ended a moment ago.
-	now := time.Now().Add(-time.Second)
+	// ended a moment ago, inside the graph's current 10 s bin (bins follow
+	// the clock), with a few seconds of that bin left to report it.
+	bin := time.Now().Truncate(linkstats.HistoryBin)
+	if time.Since(bin) > linkstats.HistoryBin-3*time.Second {
+		bin = bin.Add(linkstats.HistoryBin)
+	}
+	time.Sleep(time.Until(bin.Add(time.Second)))
+	now := bin
 	ref.mon.Reset(now)
 
 	for i := 0; i < 42; i++ {
