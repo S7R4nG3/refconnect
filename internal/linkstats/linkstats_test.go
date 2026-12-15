@@ -1,6 +1,7 @@
 package linkstats
 
 import (
+	"math/rand"
 	"testing"
 	"time"
 
@@ -167,13 +168,19 @@ func TestMissedKeepalivesCounted(t *testing.T) {
 	var m Monitor
 	m.Reset(t0)
 	last := keepalives(&m, t0.Add(time.Second), time.Second, 30)
-	// Three keepalives lost: the next arrives 4 s later.
-	m.Control(last.Add(4 * time.Second))
-	s := m.Snapshot(last.Add(4 * time.Second))
+	// Three keepalives lost: the next arrives 4 s later, and the ones
+	// after it on time, so none of the three was only late.
+	end := last.Add(4 * time.Second)
+	m.Control(end)
+	if s := m.Snapshot(end); s.Loss != 0 {
+		t.Errorf("loss %.3f as the silence ends, want 0 until it settles", s.Loss)
+	}
+	last = keepalives(&m, end.Add(time.Second), time.Second, 2)
+	s := m.Snapshot(last)
 	if lost := int(s.Loss*float64(s.Expected) + 0.5); lost != 3 {
 		t.Fatalf("lost %d, want 3 (of %d)", lost, s.Expected)
 	}
-	if s.Quality != Poor { // 3 of 34 ≈ 8.8%
+	if s.Quality != Poor { // 3 of 36 ≈ 8.3%
 		t.Errorf("quality %v, want Poor", s.Quality)
 	}
 	if s.KeepaliveInterval != time.Second {
@@ -291,5 +298,87 @@ func TestLossQuality(t *testing.T) {
 		if got := LossQuality(loss); got != want {
 			t.Errorf("LossQuality(%v) = %v, want %v", loss, got, want)
 		}
+	}
+}
+
+// lossAt is the loss counted by at, after a snapshot settles what's due.
+func lossAt(m *Monitor, at time.Time) (lost, expected int) {
+	s := m.Snapshot(at)
+	return int(s.Loss*float64(s.Expected) + 0.5), s.Expected
+}
+
+// A keepalive held back by the network (phones often hold packets for a
+// second or more) is late, not lost: the silence before it settles with
+// no loss once the next one arrives on time.
+func TestLateKeepaliveNotLost(t *testing.T) {
+	var m Monitor
+	m.Reset(t0)
+	last := keepalives(&m, t0.Add(2*time.Second), 2*time.Second, 10)
+	m.Control(last.Add(3500 * time.Millisecond)) // due at +2 s, 1.5 s late
+	keepalives(&m, last.Add(4*time.Second), 2*time.Second, 5)
+	if lost, exp := lossAt(&m, last.Add(13*time.Second)); lost != 0 || exp != 16 {
+		t.Errorf("lost %d of %d, want 0 of 16", lost, exp)
+	}
+}
+
+// After a stall the held-back keepalives arrive together: none was lost.
+func TestStallBurstNotLost(t *testing.T) {
+	var m Monitor
+	m.Reset(t0)
+	last := keepalives(&m, t0.Add(2*time.Second), 2*time.Second, 10)
+	burst := last.Add(5100 * time.Millisecond) // +2 s and +4 s, both held to +5.1 s
+	m.Control(burst)
+	m.Control(burst.Add(5 * time.Millisecond))
+	keepalives(&m, last.Add(6*time.Second), 2*time.Second, 5)
+	if lost, exp := lossAt(&m, last.Add(15*time.Second)); lost != 0 || exp != 17 {
+		t.Errorf("lost %d of %d, want 0 of 17", lost, exp)
+	}
+}
+
+// Keepalives arriving up to 1.4 s late at random (on a 2 s cadence), none
+// lost, never count as loss. With up to 0.6 s of jitter a keepalive really
+// lost still counts; much beyond that a single loss can't be told from a
+// late arrival, and no loss is reported rather than false ones.
+func TestJitteryKeepalives(t *testing.T) {
+	for _, tc := range []struct {
+		jitter time.Duration
+		drop   int // the keepalive lost; 0 for none
+	}{
+		{1400 * time.Millisecond, 0},
+		{600 * time.Millisecond, 40},
+	} {
+		var m Monitor
+		m.Reset(t0)
+		r := rand.New(rand.NewSource(1))
+		var at time.Time
+		for i := 1; i <= 60; i++ {
+			at = t0.Add(time.Duration(i)*2*time.Second + time.Duration(r.Int63n(int64(tc.jitter))))
+			if i != tc.drop {
+				m.Control(at)
+			}
+			if s := m.Snapshot(at); s.Loss > 0 && (tc.drop == 0 || i < tc.drop) {
+				t.Fatalf("%+v: loss %.3f at keepalive %d, want none", tc, s.Loss, i)
+			}
+		}
+		want := 0
+		if tc.drop > 0 {
+			want = 1
+		}
+		if lost, exp := lossAt(&m, at); lost != want {
+			t.Errorf("%+v: lost %d of %d, want %d", tc, lost, exp, want)
+		}
+	}
+}
+
+// A silence still pending when voice resumes is counted then: voice timing
+// can't tell late keepalives from lost ones.
+func TestPendingSilenceSettledByVoice(t *testing.T) {
+	var m Monitor
+	m.Reset(t0)
+	last := keepalives(&m, t0.Add(time.Second), time.Second, 30)
+	m.Control(last.Add(4 * time.Second))
+	m.Frame(last.Add(4100*time.Millisecond), dstar.DVFrame{StreamID: 1})
+	if lost, _ := lossAt(&m, last.Add(4100*time.Millisecond)); lost != 3 {
+		t.Errorf("lost %d, want 3", lost)
 	}
 }
