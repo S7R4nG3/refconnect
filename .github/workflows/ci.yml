@@ -78,9 +78,19 @@ jobs:
       - name: Build AAR (gomobile bind)
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" make android-aar
 
+      # Maven Central rate-limits shared runner IPs (HTTP 429), and a PR run
+      # starts with no dependency cache unless main has saved one
+      # (setup-gradle only writes the cache on the default branch). Retry
+      # after a pause: what the failed attempt downloaded is kept.
       - name: Build APK
         working-directory: android
-        run: gradle assembleDebug
+        run: |
+          for attempt in 1 2; do
+            gradle assembleDebug && exit 0
+            echo "::warning::gradle assembleDebug failed (attempt ${attempt}); retrying in 60 s"
+            sleep 60
+          done
+          gradle assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
