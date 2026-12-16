@@ -12,6 +12,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/S7R4nG3/refconnect/internal/config"
+	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
 
 func TestRepeaterEntry(t *testing.T) {
@@ -44,6 +45,23 @@ func TestParseEntryReflector(t *testing.T) {
 	p, id, _, mod := parseEntry(config.ReflectorEntry{Name: "REF001 C", Host: "ref001.dstargateway.org", Module: "C"})
 	if p != "REF" || id != "001" || mod != "C" {
 		t.Errorf("reflector parsed as %q %q %q", p, id, mod)
+	}
+}
+
+// A URF profile links over DExtra and keeps its URF name, which is how the
+// reflector tags its traffic ("URF307 C"), so Last Heard matches it.
+func TestURFReflector(t *testing.T) {
+	rt := reflectorTypeByPrefix("URF")
+	if rt.prefix != "URF" || rt.proto != protocol.ProtoDExtra || rt.port != 30001 {
+		t.Fatalf("URF type = %+v, want DExtra on 30001", rt)
+	}
+	e := config.ReflectorEntry{Name: "URF307 C", Host: "urf.example.net", Port: rt.port, Module: "C", Protocol: string(rt.proto)}
+	p, id, domain, mod := parseEntry(e)
+	if p != "URF" || id != "307" || domain != "urf.example.net" || mod != "C" {
+		t.Errorf("URF profile parsed as %q %q %q %q", p, id, domain, mod)
+	}
+	if lc := (&App{cfg: &config.Config{}}).linkConfig(e); lc.TargetCall != "URF307" || lc.Repeater {
+		t.Errorf("link target = %q (repeater %v), want URF307", lc.TargetCall, lc.Repeater)
 	}
 }
 

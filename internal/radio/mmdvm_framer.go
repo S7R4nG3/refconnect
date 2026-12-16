@@ -5,16 +5,18 @@ import (
 	"io"
 	"log"
 
+	"github.com/S7R4nG3/refconnect/internal/debuglog"
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 )
 
 // MMDVM serial protocol framing.
 //
 // Every MMDVM frame is: [0xE0][LENGTH][COMMAND][PAYLOAD...]
-//   0xE0   — frame start marker (always)
-//   LENGTH — total frame length (including start byte, length, command, payload)
-//   COMMAND — command/type byte
-//   PAYLOAD — variable-length data (may be empty)
+//
+//	0xE0   — frame start marker (always)
+//	LENGTH — total frame length (including start byte, length, command, payload)
+//	COMMAND — command/type byte
+//	PAYLOAD — variable-length data (may be empty)
 //
 // No terminator byte. Length includes all bytes in the frame.
 //
@@ -22,11 +24,11 @@ import (
 const (
 	mmdvmFrameStart = byte(0xE0)
 
-	mmdvmGetVersion  = byte(0x00) // host → modem: request version
-	mmdvmGetStatus   = byte(0x01) // host → modem: request status
-	mmdvmSetConfig   = byte(0x02) // host → modem: configure modem
-	mmdvmSetMode = byte(0x03) // host → modem: set operating mode
-	mmdvmSetFreq = byte(0x04) // host → modem: set frequency
+	mmdvmGetVersion = byte(0x00) // host → modem: request version
+	mmdvmGetStatus  = byte(0x01) // host → modem: request status
+	mmdvmSetConfig  = byte(0x02) // host → modem: configure modem
+	mmdvmSetMode    = byte(0x03) // host → modem: set operating mode
+	mmdvmSetFreq    = byte(0x04) // host → modem: set frequency
 
 	mmdvmDStarHeader = byte(0x10) // bidirectional: D-STAR header (41 bytes)
 	mmdvmDStarData   = byte(0x11) // bidirectional: D-STAR voice frame (12 bytes)
@@ -67,7 +69,11 @@ func mmdvmWriteFrame(w io.Writer, cmd byte, payload []byte) error {
 	buf[2] = cmd
 	copy(buf[3:], payload)
 	n, err := w.Write(buf)
-	log.Printf("mmdvm: wrote %d bytes: % 02X", n, buf)
+	// Voice frames (~50 a second) and status polls only when debugging;
+	// setup commands, the TX header and end of transmission always.
+	if debuglog.Enabled() || (cmd != mmdvmDStarData && cmd != mmdvmGetStatus) {
+		log.Printf("mmdvm: wrote %d bytes: % 02X", n, buf)
+	}
 	return err
 }
 
@@ -201,12 +207,12 @@ func mmdvmWriteSetConfig(w io.Writer, protoVersion int) error {
 	payload[1] = mmdvmModeDStar
 	payload[2] = 0x0A // txDelay (10 × 10ms = 100ms)
 	payload[3] = mmdvmModeIdle
-	payload[4] = 128  // rxLevel (50%)
-	payload[5] = 128  // cwIdTXLevel
-	payload[6] = 0x01 // dmrColorCode
-	payload[7] = 0    // dmrDelay
-	payload[8] = 128  // oscOffset (128 = 0 ppm)
-	payload[9] = 0x7E // dstarTXLevel (126)
+	payload[4] = 128   // rxLevel (50%)
+	payload[5] = 128   // cwIdTXLevel
+	payload[6] = 0x01  // dmrColorCode
+	payload[7] = 0     // dmrDelay
+	payload[8] = 128   // oscOffset (128 = 0 ppm)
+	payload[9] = 0x7E  // dstarTXLevel (126)
 	payload[10] = 0x7E // dmrTXLevel
 	payload[11] = 0x7E // ysfTXLevel
 	payload[12] = 0x7E // p25TXLevel

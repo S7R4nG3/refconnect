@@ -18,8 +18,10 @@
 package linkstats
 
 import (
+	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,9 +65,15 @@ const (
 	// missed keepalives may still turn up late before they count as lost.
 	settleAfter = 2
 
-	// badSilence is the longest silence rated Bad regardless of the
-	// keepalive interval (links are declared lost after 30 s).
-	badSilence = 10 * time.Second
+	// fairSilence, poorSilence and badSilence are the shortest silences
+	// rated Fair, Poor and Bad, whatever the keepalive interval (links are
+	// declared lost after 30 s). Without them a far end keepaliving every
+	// 0.5 s would go Fair after 0.75 s, so an ordinary hold-up on Wi-Fi or
+	// mobile data, whose keepalives then all arrive, would change the
+	// colour with no loss to show for it.
+	fairSilence = 3 * time.Second
+	poorSilence = 6 * time.Second
+	badSilence  = 10 * time.Second
 )
 
 // Quality rates a link, from Unknown (no data) through Good to Bad.
@@ -121,6 +129,22 @@ type Snapshot struct {
 	// going on isn't in it yet: its missed keepalives are counted, in the
 	// second it ended, once it settles a few seconds later.
 	History [HistoryBins]Sample
+}
+
+// Summary is the numbers behind the quality, e.g.
+// "loss 0.4% · jitter 8 ms · last packet 0.9 s ago". The loss reads "—"
+// until there are MinSample packets for a meaningful rate.
+func (s Snapshot) Summary() string {
+	loss := "loss —"
+	if s.Expected >= MinSample {
+		loss = fmt.Sprintf("loss %.1f%%", s.Loss*100)
+	}
+	parts := []string{loss}
+	if s.Jitter > 0 {
+		parts = append(parts, fmt.Sprintf("jitter %d ms", s.Jitter.Round(time.Millisecond).Milliseconds()))
+	}
+	parts = append(parts, fmt.Sprintf("last packet %.1f s ago", s.Silence.Seconds()))
+	return strings.Join(parts, " · ")
 }
 
 // Sample is the packets expected and lost in one period.
@@ -420,9 +444,9 @@ func rate(s Snapshot) Quality {
 	switch {
 	case s.Silence > max(iv*7/2, badSilence):
 		q = Bad
-	case s.Silence > iv*5/2:
+	case s.Silence > max(iv*5/2, poorSilence):
 		q = Poor
-	case s.Silence > iv*3/2:
+	case s.Silence > max(iv*3/2, fairSilence):
 		q = Fair
 	}
 	if s.Expected >= MinSample {

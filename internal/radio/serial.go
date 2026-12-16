@@ -15,7 +15,7 @@ import (
 // SerialRadio implements RadioInterface over a DV Gateway Terminal serial port.
 type SerialRadio struct {
 	mu   sync.Mutex
-	port serial.Port
+	port io.ReadWriteCloser
 	cfg  Config
 	open bool
 
@@ -67,14 +67,12 @@ func NewSerialRadio() *SerialRadio {
 
 func (r *SerialRadio) Open(cfg Config) error {
 	waitForProbe(cfg.Port)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.open {
+	if r.IsOpen() {
 		return fmt.Errorf("radio: already open")
 	}
 
 	// DV Gateway Terminal protocol always uses 38400 baud (confirmed by RS-MS3W pcap).
-	baud := 38400
+	const baud = 38400
 
 	mode := &serial.Mode{
 		BaudRate: baud,
@@ -86,12 +84,29 @@ func (r *SerialRadio) Open(cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("radio: open %s: %w", cfg.Port, err)
 	}
+	log.Printf("radio: opened %s at %d baud", cfg.Port, baud)
+	if err := r.OpenStream(p, cfg); err != nil {
+		p.Close() //nolint:errcheck
+		return err
+	}
+	return nil
+}
+
+// OpenStream runs the DV Gateway Terminal protocol over an already open
+// byte stream, e.g. a USB serial port opened by the Android app at 38400
+// 8N1. The radio owns the stream from here on and closes it in Close. Reads
+// returning io.EOF mean the port went away (the radio was unplugged).
+func (r *SerialRadio) OpenStream(p io.ReadWriteCloser, cfg Config) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.open {
+		return fmt.Errorf("radio: already open")
+	}
 	r.port = p
 	r.cfg = cfg
 	r.open = true
 	r.stopCh = make(chan struct{})
 	r.lastRx.Store(0)
-	log.Printf("radio: opened %s at %d baud", cfg.Port, baud)
 
 	// Send FF FF FF init/flush sequence. This clears any partial frame state
 	// in the radio's DV Gateway Terminal parser and primes the interface.
@@ -156,10 +171,6 @@ func (r *SerialRadio) SendFrame(f dstar.DVFrame) error {
 func (r *SerialRadio) RxHeaders() <-chan dstar.DVHeader { return r.hdrCh }
 func (r *SerialRadio) RxFrames() <-chan dstar.DVFrame   { return r.frmCh }
 
-func (r *SerialRadio) PTT(on bool) error {
-	return nil
-}
-
 // readLoop runs in a background goroutine, parsing DV Gateway Terminal frames
 // and dispatching headers and voice frames to their respective channels.
 func (r *SerialRadio) readLoop() {
@@ -201,11 +212,22 @@ func (r *SerialRadio) readLoop() {
 			// voice frame ACK — no action needed
 		case typeRXHeader:
 			if frm.header != nil {
-				r.hdrCh <- *frm.header
+				// Give up if Close runs while nobody is draining the
+				// channel (the router already stopped), or Close's
+				// wg.Wait would never return.
+				select {
+				case r.hdrCh <- *frm.header:
+				case <-r.stopCh:
+					return
+				}
 			}
 		case typeRXVoice:
 			if frm.voice != nil {
-				r.frmCh <- *frm.voice
+				select {
+				case r.frmCh <- *frm.voice:
+				case <-r.stopCh:
+					return
+				}
 			}
 		}
 	}

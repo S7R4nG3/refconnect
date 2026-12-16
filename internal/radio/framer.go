@@ -10,22 +10,25 @@ import (
 // DV Gateway Terminal serial protocol.
 //
 // Framing: [LEN][TYPE][DATA...][0xFF]
-//   LEN  — 1 byte; equals (total frame length − 1), i.e. LEN + 1 = total bytes.
-//   TYPE — 1 byte; direction-specific (RX from radio vs TX to radio).
-//   DATA — LEN − 2 bytes.
-//   0xFF — terminator, always the last byte.
+//
+//	LEN  — 1 byte; equals (total frame length − 1), i.e. LEN + 1 = total bytes.
+//	TYPE — 1 byte; direction-specific (RX from radio vs TX to radio).
+//	DATA — LEN − 2 bytes.
+//	0xFF — terminator, always the last byte.
 //
 // Frame types — RX path (radio → host):
-//   0x03  Poll ACK            1 data byte (status)
-//   0x10  DV header           42 data bytes (41-byte D-STAR header + 1 reserved)
-//   0x12  DV voice frame      14 data bytes (seq1, seq2, 9 AMBE, 3 slow-data)
-//   0x21  TX header ACK       1 data byte
-//   0x23  TX voice ACK        2 data bytes (echoed seq1, seq2)
+//
+//	0x03  Poll ACK            1 data byte (status)
+//	0x10  DV header           42 data bytes (41-byte D-STAR header + 1 reserved)
+//	0x12  DV voice frame      14 data bytes (seq1, seq2, 9 AMBE, 3 slow-data)
+//	0x21  TX header ACK       1 data byte
+//	0x23  TX voice ACK        2 data bytes (echoed seq1, seq2)
 //
 // Frame types — TX path (host → radio):
-//   0x02  Poll                no data
-//   0x20  DV header           39 data bytes (FLAG1=0x01, FLAG2, FLAG3, callsigns, no CRC)
-//   0x22  DV voice frame      14 data bytes (seq1, seq2, 9 AMBE, 3 slow-data)
+//
+//	0x02  Poll                no data
+//	0x20  DV header           39 data bytes (FLAG1=0x01, FLAG2, FLAG3, callsigns, no CRC)
+//	0x22  DV voice frame      14 data bytes (seq1, seq2, 9 AMBE, 3 slow-data)
 //
 // Voice seq2 byte: lower 6 bits = D-STAR sequence (0–20); bit 6 (0x40) set on last frame.
 const (
@@ -92,9 +95,9 @@ func writeHeader(w io.Writer, hdr dstar.DVHeader) error {
 	var buf [frameLen]byte
 	buf[0] = byte(frameLen - 1) // LEN = 41
 	buf[1] = typeTXHeader
-	buf[2] = 0x01        // FLAG1: TX direction
-	buf[3] = encoded[1]  // FLAG2
-	buf[4] = encoded[2]  // FLAG3
+	buf[2] = 0x01                  // FLAG1: TX direction
+	buf[3] = encoded[1]            // FLAG2
+	buf[4] = encoded[2]            // FLAG3
 	copy(buf[5:41], encoded[3:39]) // RPT2+RPT1+URCALL+MYCALL+MYCALL2 (36 bytes)
 	buf[41] = frameTerminator
 	_, err = w.Write(buf[:])

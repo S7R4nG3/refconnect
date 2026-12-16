@@ -22,17 +22,25 @@ const handshakeWatchdog = 90 * time.Second
 
 // MMDVMRadio implements RadioInterface over the MMDVM serial protocol.
 // This is used for radios like the Kenwood TH-D75 that act as MMDVM modems,
-// communicating over USB serial.
+// over USB serial or Bluetooth SPP (Open), or over a byte stream that the
+// Android app opens (OpenStream).
 //
 // Note: Bluetooth SPP does not work on macOS — the DriverKit-based BT serial
 // driver does not establish the RFCOMM channel when the port is opened.
 // Use USB-C to connect to the TH-D75.
 type MMDVMRadio struct {
 	mu           sync.Mutex
-	port         serial.Port
+	port         mmdvmConn
 	cfg          Config
 	open         bool
 	protoVersion int // MMDVM protocol version (1 or 2), from GET_VERSION
+
+	// dial opens the link to the modem: the serial port (Open), or the
+	// stream handed to OpenStream, which can be used only once.
+	dial func() (mmdvmConn, error)
+	// stream is set by OpenStream: the radio doesn't reopen a lost link
+	// itself but reports it through OnLost.
+	stream bool
 
 	hdrCh    chan dstar.DVHeader
 	frmCh    chan dstar.DVFrame
@@ -45,9 +53,31 @@ type MMDVMRadio struct {
 	// rxSinceConnect is set once the radio sends anything on the current port.
 	rxSinceConnect atomic.Bool
 
+	// responding is 1 once the radio answers on the current link, 0 when
+	// it hasn't, -1 before the first handshake ends.
+	responding atomic.Int32
+
 	// Notify, if set, receives short user-facing messages about the radio
 	// link (lost, reconnected). Called from a background goroutine.
 	Notify func(msg string)
+	// OnResponding, if set, is called when the radio starts or stops
+	// answering: after each handshake, and when a radio that failed the
+	// handshake starts sending. Called from a background goroutine.
+	OnResponding func(ok bool)
+	// OnLost, if set, is called once when an OpenStream link fails or the
+	// radio stops answering, with a message for the user. The radio stays
+	// open but dead until Close; the owner opens a new stream to reconnect.
+	// Called on its own goroutine.
+	OnLost func(reason string)
+}
+
+// mmdvmConn is the link to the modem: a serial port (go.bug.st/serial), or
+// a streamConn over the Android app's port.
+type mmdvmConn interface {
+	io.ReadWriteCloser
+	// SetReadTimeout bounds each Read, which returns (0, nil) when it
+	// expires. serial.NoTimeout (-1) blocks; 0 returns at once.
+	SetReadTimeout(t time.Duration) error
 }
 
 // Link timing; vars so tests can shorten them.
@@ -61,19 +91,26 @@ var (
 	modemInitDelay = 2 * time.Second
 )
 
+// runReadTimeout bounds reads once the session runs, so the read loop
+// notices its stop signal. (A zero timeout would make each read return at
+// once and spin the loop.)
+const runReadTimeout = 500 * time.Millisecond
+
 // NewMMDVMRadio returns a new, unopened MMDVMRadio.
 func NewMMDVMRadio() *MMDVMRadio {
-	return &MMDVMRadio{
+	m := &MMDVMRadio{
 		hdrCh:  make(chan dstar.DVHeader, 8),
 		frmCh:  make(chan dstar.DVFrame, 32),
 		downCh: make(chan struct{}, 1),
 	}
+	m.responding.Store(-1)
+	return m
 }
 
-// mmdvmPortReader wraps a serial.Port to handle timeout detection.
+// mmdvmPortReader wraps the link to handle timeout detection.
 // go.bug.st/serial returns (0, nil) on timeout; this converts that to errMmdvmTimeout.
 type mmdvmPortReader struct {
-	port serial.Port
+	port mmdvmConn
 }
 
 func (r *mmdvmPortReader) Read(p []byte) (int, error) {
@@ -96,6 +133,8 @@ func (m *MMDVMRadio) Open(cfg Config) error {
 	}
 	m.cfg = cfg
 	m.open = true
+	m.stream = false
+	m.dial = m.openSerial
 	m.stopCh = make(chan struct{})
 	m.mu.Unlock()
 
@@ -113,6 +152,106 @@ func (m *MMDVMRadio) Open(cfg Config) error {
 	return nil
 }
 
+// OpenStream runs the MMDVM protocol over an already open byte stream, e.g.
+// a TH-D75's Bluetooth socket or USB serial port opened by the Android app
+// (115200 8N1 on USB). It returns at once; the handshake runs in the
+// background and OnResponding reports how it went. Reads returning io.EOF
+// mean the link went away. The radio owns the stream and closes it in
+// Close, or when the link is lost; it never reopens it, but calls OnLost.
+func (m *MMDVMRadio) OpenStream(p io.ReadWriteCloser, cfg Config) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.open {
+		return fmt.Errorf("mmdvm: already open")
+	}
+	conn := newStreamConn(p)
+	used := false
+	m.cfg = cfg
+	m.open = true
+	m.stream = true
+	m.dial = func() (mmdvmConn, error) {
+		if used {
+			return nil, fmt.Errorf("mmdvm: stream already used")
+		}
+		used = true
+		return conn, nil
+	}
+	m.stopCh = make(chan struct{})
+	m.supDone = make(chan struct{})
+	go m.runStream()
+	return nil
+}
+
+// runStream connects over the stream and watches it until it fails or the
+// radio is closed.
+func (m *MMDVMRadio) runStream() {
+	defer close(m.supDone)
+	if err := m.connect(); err != nil {
+		log.Printf("mmdvm: %v", err)
+		m.lost(fmt.Sprintf("Radio connection failed (%v) — reconnecting…", err))
+		return
+	}
+	down := false
+	msg := m.waitForLoss(&down)
+	if msg == "" {
+		return // closed
+	}
+	m.endSession()
+	m.lost(msg)
+}
+
+// lost reports a dead stream link to OnLost, unless the radio was closed.
+func (m *MMDVMRadio) lost(reason string) {
+	m.setResponding(false)
+	select {
+	case <-m.stopCh:
+		return
+	default:
+	}
+	if m.OnLost != nil {
+		go m.OnLost(reason) // it may Close the radio, which waits for runStream
+	}
+}
+
+// setResponding records whether the radio answers and reports changes.
+func (m *MMDVMRadio) setResponding(ok bool) {
+	v := int32(0)
+	if ok {
+		v = 1
+	}
+	if m.responding.Swap(v) != v && m.OnResponding != nil {
+		m.OnResponding(ok)
+	}
+}
+
+// openSerial opens the serial port named in the config.
+func (m *MMDVMRadio) openSerial() (mmdvmConn, error) {
+	m.mu.Lock()
+	cfg := m.cfg
+	m.mu.Unlock()
+
+	// MMDVM protocol always uses 115200 baud (confirmed by BlueDV pcap).
+	mode := &serial.Mode{
+		BaudRate: 115200,
+		DataBits: 8,
+		StopBits: serial.OneStopBit,
+		Parity:   serial.NoParity,
+	}
+	p, err := serial.Open(cfg.Port, mode)
+	if err != nil {
+		return nil, fmt.Errorf("mmdvm: open %s: %w", cfg.Port, err)
+	}
+	// Set DTR high — required for TH-D75 (confirmed by BlueDV docs).
+	if err := p.SetDTR(true); err != nil {
+		log.Printf("mmdvm: warning: SetDTR failed: %v", err)
+	}
+	// Set RTS high (DroidStar does this).
+	if err := p.SetRTS(true); err != nil {
+		log.Printf("mmdvm: warning: SetRTS failed: %v", err)
+	}
+	return p, nil
+}
+
 // connect opens the port, runs the MMDVM handshake and starts the session's
 // read and status loops.
 //
@@ -127,30 +266,16 @@ func (m *MMDVMRadio) connect() error {
 		return fmt.Errorf("mmdvm: closed")
 	}
 	cfg := m.cfg
+	dial := m.dial
 	m.mu.Unlock()
 
-	// MMDVM protocol always uses 115200 baud (confirmed by BlueDV pcap).
-	mode := &serial.Mode{
-		BaudRate: 115200,
-		DataBits: 8,
-		StopBits: serial.OneStopBit,
-		Parity:   serial.NoParity,
-	}
-	p, err := serial.Open(cfg.Port, mode)
+	p, err := dial()
 	if err != nil {
-		return fmt.Errorf("mmdvm: open %s: %w", cfg.Port, err)
-	}
-	// Set DTR high — required for TH-D75 (confirmed by BlueDV docs).
-	if err := p.SetDTR(true); err != nil {
-		log.Printf("mmdvm: warning: SetDTR failed: %v", err)
-	}
-	// Set RTS high (DroidStar does this).
-	if err := p.SetRTS(true); err != nil {
-		log.Printf("mmdvm: warning: SetRTS failed: %v", err)
+		return err
 	}
 
 	m.mu.Lock()
-	if !m.open { // Close() ran while serial.Open was blocked
+	if !m.open { // Close() ran while the port was opening
 		m.mu.Unlock()
 		p.Close() //nolint:errcheck
 		return fmt.Errorf("mmdvm: closed")
@@ -208,11 +333,13 @@ func (m *MMDVMRadio) connect() error {
 	}
 	m.mu.Unlock()
 
+	p.SetReadTimeout(runReadTimeout) //nolint:errcheck // also after a failed handshake
 	if hsErr != nil {
 		log.Printf("mmdvm: handshake failed: %v — continuing with status polling", hsErr)
 	} else {
 		m.rxSinceConnect.Store(true)
 	}
+	m.setResponding(hsErr == nil)
 
 	// Count the silence timeout from the start of the session, and discard
 	// a stale dead-port signal from a previous one.
@@ -265,29 +392,11 @@ func (m *MMDVMRadio) endSession() {
 // radio that stays silent after a reopen produces one message, not a stream.
 func (m *MMDVMRadio) supervise() {
 	defer close(m.supDone)
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
 	down := false
 	for {
-		var msg string
-		select {
-		case <-m.stopCh:
-			return
-		case <-m.downCh:
-			log.Printf("mmdvm: port lost")
-			msg = "Radio disconnected — reconnecting…"
-		case <-ticker.C:
-			if down && m.rxSinceConnect.Load() {
-				down = false
-				log.Printf("mmdvm: radio responding again")
-				m.notify("Radio reconnected.")
-			}
-			silent := time.Since(time.Unix(0, m.lastRx.Load()))
-			if silent < linkTimeout {
-				continue
-			}
-			log.Printf("mmdvm: no data from radio for %s — reopening port", silent.Round(time.Second))
-			msg = "Radio not responding — reconnecting…"
+		msg := m.waitForLoss(&down)
+		if msg == "" {
+			return // closed
 		}
 
 		m.endSession()
@@ -310,6 +419,36 @@ func (m *MMDVMRadio) supervise() {
 			}
 		}
 		log.Printf("mmdvm: port reopened")
+	}
+}
+
+// waitForLoss blocks until the session's port dies or the radio stops
+// answering, and returns the message for the user; "" means the radio was
+// closed. While *down (reconnecting), the radio's first data is announced
+// and clears it.
+func (m *MMDVMRadio) waitForLoss(down *bool) string {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.stopCh:
+			return ""
+		case <-m.downCh:
+			log.Printf("mmdvm: port lost")
+			return "Radio disconnected — reconnecting…"
+		case <-ticker.C:
+			if *down && m.rxSinceConnect.Load() {
+				*down = false
+				log.Printf("mmdvm: radio responding again")
+				m.notify("Radio reconnected.")
+			}
+			silent := time.Since(time.Unix(0, m.lastRx.Load()))
+			if silent < linkTimeout {
+				continue
+			}
+			log.Printf("mmdvm: no data from radio for %s — reopening port", silent.Round(time.Second))
+			return "Radio not responding — reconnecting…"
+		}
 	}
 }
 
@@ -445,8 +584,6 @@ func (m *MMDVMRadio) handshakeConfigSequence() error {
 		log.Printf("mmdvm: %v — continuing anyway", err)
 	}
 
-	// Clear read timeout for normal operation.
-	m.port.SetReadTimeout(0) //nolint:errcheck
 	return nil
 }
 
@@ -544,15 +681,9 @@ func (m *MMDVMRadio) SendFrame(f dstar.DVFrame) error {
 func (m *MMDVMRadio) RxHeaders() <-chan dstar.DVHeader { return m.hdrCh }
 func (m *MMDVMRadio) RxFrames() <-chan dstar.DVFrame   { return m.frmCh }
 
-// PTT is a no-op for MMDVM — the modem handles TX/RX state transitions
-// based on data flow (sending header starts TX, EOT ends it).
-func (m *MMDVMRadio) PTT(bool) error {
-	return nil
-}
-
 // readLoop runs in a background goroutine, reading MMDVM frames and
 // dispatching D-STAR headers/voice to the RX channels.
-func (m *MMDVMRadio) readLoop(port serial.Port, stop <-chan struct{}) {
+func (m *MMDVMRadio) readLoop(port mmdvmConn, stop <-chan struct{}) {
 	defer m.wg.Done()
 	log.Printf("mmdvm: readLoop started")
 	r := &mmdvmPortReader{port: port}
@@ -598,6 +729,9 @@ func (m *MMDVMRadio) readLoop(port serial.Port, stop <-chan struct{}) {
 		}
 		m.lastRx.Store(time.Now().UnixNano())
 		m.rxSinceConnect.Store(true)
+		if m.responding.Load() != 1 {
+			m.setResponding(true)
+		}
 
 		switch frm.cmd {
 		case mmdvmGetStatus:
@@ -679,7 +813,7 @@ func (m *MMDVMRadio) readLoop(port serial.Port, stop <-chan struct{}) {
 }
 
 // statusLoop sends GET_STATUS every 250ms as a keepalive.
-func (m *MMDVMRadio) statusLoop(port serial.Port, stop <-chan struct{}) {
+func (m *MMDVMRadio) statusLoop(port mmdvmConn, stop <-chan struct{}) {
 	defer m.wg.Done()
 	log.Printf("mmdvm: statusLoop started")
 	ticker := time.NewTicker(250 * time.Millisecond)

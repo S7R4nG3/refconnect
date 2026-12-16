@@ -41,7 +41,4 @@ type RadioInterface interface {
 	// RxFrames returns a channel of voice frames received from the radio.
 	// The channel is closed when the radio is closed.
 	RxFrames() <-chan dstar.DVFrame
-
-	// PTT asserts (on=true) or releases (on=false) the push-to-talk signal.
-	PTT(on bool) error
 }

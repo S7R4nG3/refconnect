@@ -6,7 +6,8 @@
 #          ./packaging/build-repos.sh <package-dir> <output-dir>
 # <package-dir> holds the release .deb/.rpm files (rpms already signed by nFPM).
 # Output layout:
-#   <out>/index.html, refconnect.asc (armored key), refconnect.gpg (keyring)
+#   <out>/index.html, privacy.html (the Android app's Play privacy policy),
+#   refconnect.asc (armored key), refconnect.gpg (keyring)
 #   <out>/apt/dists/stable/{Release,Release.gpg,InRelease,main/binary-*/Packages*}
 #   <out>/apt/pool/main/r/refconnect/*.deb
 #   <out>/rpm/{*.rpm,repodata/,refconnect.repo}
@@ -26,6 +27,7 @@ gpg_sign() {
 rm -rf "${OUT}"
 mkdir -p "${OUT}/apt/pool/main/r/refconnect" "${OUT}/rpm"
 cp "${HERE}/site/index.html" "${OUT}/index.html"
+cp "${HERE}/site/privacy.html" "${OUT}/privacy.html"
 gpg --batch --armor --export "${SIGNING_KEY_ID}" > "${OUT}/refconnect.asc"
 gpg --batch --export "${SIGNING_KEY_ID}" > "${OUT}/refconnect.gpg"
 

@@ -19,17 +19,18 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/S7R4nG3/refconnect/internal/debuglog"
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 )
 
 const (
-	DefaultServer    = "openquad.net"
-	DefaultPort      = 9007
-	gatewayChan      = "#dstar"
-	pingInterval     = 60 * time.Second
-	reconnectDelay   = 15 * time.Second
-	nickInUseDelay   = 30 * time.Second // wait for server to expire ghost nick
-	dialTimeout      = 10 * time.Second
+	DefaultServer  = "openquad.net"
+	DefaultPort    = 9007
+	gatewayChan    = "#dstar"
+	pingInterval   = 60 * time.Second
+	reconnectDelay = 15 * time.Second
+	nickInUseDelay = 30 * time.Second // wait for server to expire ghost nick
+	dialTimeout    = 10 * time.Second
 )
 
 // State represents the ircDDB registration state.
@@ -72,7 +73,7 @@ type Client struct {
 	nick         string // IRC nick: 8-char D-STAR callsign with spaces→underscores
 	state        atomic.Int32
 	eventCh      chan Event
-	sendCh       chan string  // outbound IRC lines queued by AnnounceUser
+	sendCh       chan string // outbound IRC lines queued by AnnounceUser
 	stopMu       sync.Mutex
 	stopCh       chan struct{}
 	registeredCh chan struct{} // closed once StateRegistered is first reached
@@ -84,7 +85,9 @@ type Client struct {
 // New creates a Client for the given 8-char D-STAR gateway callsign.
 //
 // ircDDB nick convention (observed from live #dstar channel):
-//   <lowercase_base_callsign>-<module_number>
+//
+//	<lowercase_base_callsign>-<module_number>
+//
 // where module letter maps to a 1-based number (A=1, B=2, … Z=26).
 // Example: "KR4GCQ D" → base "kr4gcq", module 'D'=4 → nick "kr4gcq-4"
 // A space suffix (bare callsign) defaults to module A → nick "kr4gcq-1".
@@ -128,11 +131,6 @@ func (c *Client) Stop() {
 		close(c.stopCh)
 	}
 	c.stopCh = nil
-}
-
-// State returns the current registration state.
-func (c *Client) State() State {
-	return State(c.state.Load())
 }
 
 // Events returns the channel of state-change notifications.
@@ -348,8 +346,10 @@ func (c *Client) session(conn net.Conn, stop <-chan struct{}) error {
 			return err
 
 		case line := <-lines:
-			log.Printf("ircddb: << %s", line)
 			parts := strings.Fields(line)
+			if debuglog.Enabled() || !isChannelChatter(parts) || mentions(line, nick) {
+				log.Printf("ircddb: << %s", line)
+			}
 			if len(parts) == 0 {
 				continue
 			}
@@ -407,4 +407,29 @@ func (c *Client) session(conn net.Conn, stop <-chan struct{}) error {
 			}
 		}
 	}
+}
+
+// isChannelChatter reports whether an incoming IRC line is #dstar channel
+// traffic (route updates, joins, quits, pings): the bulk of what the server
+// sends, nearly all of it about other stations.
+func isChannelChatter(parts []string) bool {
+	if len(parts) > 0 && parts[0] == "PING" {
+		return true
+	}
+	if len(parts) < 2 {
+		return false
+	}
+	switch parts[1] {
+	case "PRIVMSG", "JOIN", "PART", "QUIT", "NICK", "MODE":
+		return true
+	}
+	return false
+}
+
+// mentions reports whether line names our station: the callsign part of our
+// nick ("n4vr" of "n4vr-4"), in any case. This keeps the server's echo of
+// our own route updates and our nick's JOIN/QUIT among the chatter.
+func mentions(line, nick string) bool {
+	call, _, _ := strings.Cut(nick, "-")
+	return call != "" && strings.Contains(strings.ToLower(line), strings.ToLower(call))
 }

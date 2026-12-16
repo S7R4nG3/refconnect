@@ -11,11 +11,10 @@ import (
 // Anything sent via SendHeader/SendFrame is immediately available on RxHeaders/RxFrames.
 // Use this for unit testing and development without physical hardware.
 type MockRadio struct {
-	mu     sync.Mutex
-	open   bool
-	ptt    bool
-	hdrCh  chan dstar.DVHeader
-	frmCh  chan dstar.DVFrame
+	mu    sync.Mutex
+	open  bool
+	hdrCh chan dstar.DVHeader
+	frmCh chan dstar.DVFrame
 
 	// LogTX records transmitted frames for test assertions.
 	LogTX []dstar.DVFrame
@@ -84,11 +83,3 @@ func (m *MockRadio) SendFrame(f dstar.DVFrame) error {
 
 func (m *MockRadio) RxHeaders() <-chan dstar.DVHeader { return m.hdrCh }
 func (m *MockRadio) RxFrames() <-chan dstar.DVFrame   { return m.frmCh }
-
-func (m *MockRadio) PTT(on bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.ptt = on
-	return nil
-}
-

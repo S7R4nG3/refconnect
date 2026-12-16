@@ -11,14 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/S7R4nG3/refconnect/internal/debuglog"
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
-
-// dplusLogRXPackets controls verbose hex-dump logging of non-keepalive inbound
-// packets. Disable for production to reduce log noise.
-const dplusLogRXPackets = false
 
 const (
 	keepaliveInterval = 5 * time.Second
@@ -59,6 +56,12 @@ type Client struct {
 }
 
 // New returns a new DPlus client.
+// ErrModuleBusy is returned by Connect when the reflector answers the login
+// with BUSY: the module still holds a link for this callsign (an earlier
+// session that never unlinked) or is otherwise in use. Reflectors drop a
+// client that stops sending keepalives, so a later retry can succeed.
+var ErrModuleBusy = errors.New("dplus: module busy")
+
 func New() *Client {
 	return &Client{
 		hdrCh:   make(chan dstar.DVHeader, 16),
@@ -186,8 +189,7 @@ func (c *Client) Connect(cfg protocol.Config) error {
 	// "OKRW" = accepted read/write; "OKRO" = accepted read-only (sent by some
 	// repeater gateways); "BUSY" = module in use.
 	if buf[4] == 'B' && buf[5] == 'U' && buf[6] == 'S' && buf[7] == 'Y' {
-		return fail("module busy — reflector already linked; wait a moment and retry",
-			fmt.Errorf("dplus: module busy"))
+		return fail("module busy — reflector already linked; wait a moment and retry", ErrModuleBusy)
 	}
 	status := ""
 	if n >= 8 {
@@ -261,7 +263,6 @@ func (c *Client) SendHeader(hdr dstar.DVHeader) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("dplus: TX header packet (%d bytes):\n%s", len(pkt), hex.Dump(pkt))
 	// Send the header twice for UDP reliability, matching what reflectors do
 	// on the RX path. Some reflector implementations require at least two
 	// header copies before they start forwarding voice frames.
@@ -358,7 +359,7 @@ func (c *Client) rxLoop() {
 			}
 			continue
 		}
-		if dplusLogRXPackets {
+		if debuglog.Enabled() { // hex dump of every non-keepalive packet
 			show := min(n, 64)
 			log.Printf("dplus: RX packet (%d bytes, byte[0]=0x%02X byte[1]=0x%02X):\n%s",
 				n, buf[0], buf[1], hex.Dump(buf[:show]))

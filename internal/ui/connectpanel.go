@@ -32,6 +32,9 @@ var reflectorTypes = []reflectorType{
 	{"REF", protocol.ProtoDPlus, 20001, "dstargateway.org"},
 	{"XLX", protocol.ProtoDExtra, 30001, ""},
 	{"DCS", protocol.ProtoDCS, 30051, "xreflector.net"},
+	// URF reflectors (urfd) accept DPlus, DExtra and DCS. DExtra names the
+	// module in its link packet, as for XLX. They share no DNS domain.
+	{"URF", protocol.ProtoDExtra, 30001, ""},
 }
 
 // repeaterProtocols lists DPlus first: both ircDDBGateway and QnetGateway
@@ -172,7 +175,7 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 
 	// defaultHost builds the conventional hostname for a reflector family and
 	// ID — e.g. REF + 001 + dstargateway.org -> "ref001.dstargateway.org". When
-	// the family has no default domain (XLX), it returns just the "<prefix><id>"
+	// the family has no default domain (XLX, URF), it returns just the "<prefix><id>"
 	// stub for the user to complete.
 	// repeaterMode links to a repeater's gateway instead of a reflector.
 	repeaterMode := false
@@ -665,6 +668,10 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 			a.appendLog("Please complete reflector fields before connecting.")
 			return
 		}
+		if err := a.linkConfig(entry).Validate(); err != nil {
+			a.appendLog("Can't connect: " + err.Error())
+			return
+		}
 		a.cfg.LastUsedReflector = entry.Name
 		for i := range a.cfg.Reflectors {
 			if a.cfg.Reflectors[i].Name == entry.Name {
@@ -680,15 +687,22 @@ func buildConnectPanel(a *App) fyne.CanvasObject {
 		toggleBtn.Disable()
 		lockMode(true)
 		go func() {
-			a.openRadio(a.cfg.Radio.Port)
-			if a.radio == nil || !a.radio.IsOpen() {
+			fail := func() {
 				fyne.Do(func() {
 					toggleBtn.Enable()
 					lockMode(false)
 				})
+			}
+			if !a.openRadio(a.cfg.Radio.Port) {
+				fail() // openRadio logged why
 				return
 			}
-			a.connect(entry)
+			if err := a.connect(entry); err != nil {
+				a.appendLog("Can't connect: " + err.Error())
+				a.closeRadio()
+				fail()
+				return
+			}
 			connected.Store(true)
 			fyne.Do(func() {
 				toggleBtn.SetText("Disconnect")

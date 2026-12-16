@@ -1,10 +1,7 @@
 package ui
 
 import (
-	"fmt"
 	"image/color"
-	"strings"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -15,7 +12,6 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/S7R4nG3/refconnect/internal/linkstats"
-	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
 
 // colorNameFair is the yellow of a Fair link. The theme has green (success),
@@ -36,21 +32,6 @@ func qualityColor(q linkstats.Quality) fyne.ThemeColorName {
 	default:
 		return theme.ColorNameError
 	}
-}
-
-// linkStatsText is the numbers shown beside the quality, e.g.
-// "loss 0.4% · jitter 8 ms · last packet 0.9 s ago".
-func linkStatsText(s linkstats.Snapshot) string {
-	loss := "loss —" // too few packets yet for a meaningful rate
-	if s.Expected >= linkstats.MinSample {
-		loss = fmt.Sprintf("loss %.1f%%", s.Loss*100)
-	}
-	parts := []string{loss}
-	if s.Jitter > 0 {
-		parts = append(parts, fmt.Sprintf("jitter %d ms", s.Jitter.Round(time.Millisecond).Milliseconds()))
-	}
-	parts = append(parts, fmt.Sprintf("last packet %.1f s ago", s.Silence.Seconds()))
-	return strings.Join(parts, " · ")
 }
 
 // linkHealth is the link quality indicator under the link status: a dot in
@@ -143,32 +124,9 @@ func (r *linkHealthRenderer) Refresh() {
 			Style: widget.RichTextStyle{Inline: true, TextStyle: fyne.TextStyle{Bold: true}},
 		},
 		&widget.TextSegment{
-			Text:  linkStatsText(h.snap),
+			Text:  h.snap.Summary(),
 			Style: widget.RichTextStyle{Inline: true, ColorName: theme.ColorNamePlaceHolder},
 		},
 	}
 	h.text.Refresh()
-}
-
-// pollLinkStats refreshes the link quality indicator once a second for the
-// life of the app.
-func (a *App) pollLinkStats() {
-	t := time.NewTicker(time.Second)
-	defer t.Stop()
-	for range t.C {
-		fyne.Do(a.refreshLinkStats)
-	}
-}
-
-// refreshLinkStats passes the link's health to the status panel, or an
-// Unknown snapshot (hiding the indicator) while there's no link. Call on the
-// UI thread, which owns a.reflector.
-func (a *App) refreshLinkStats() {
-	var s linkstats.Snapshot
-	if r, ok := a.reflector.(linkstats.Reporter); ok && a.reflector.State() != protocol.StateDisconnected {
-		s = r.LinkStats()
-	}
-	if a.onLinkStats != nil {
-		a.onLinkStats(s)
-	}
 }

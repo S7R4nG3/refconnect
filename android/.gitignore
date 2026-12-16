@@ -1,0 +1,13 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+# Built by `make android-aar` (gomobile bind ./mobile)
+app/libs/*.aar
+app/libs/*-sources.jar
+# Play upload keys: never commit
+*.jks
+*.keystore

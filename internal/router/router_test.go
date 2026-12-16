@@ -43,7 +43,6 @@ func (r *fakeRadio) SendFrame(dstar.DVFrame) error {
 }
 func (r *fakeRadio) RxHeaders() <-chan dstar.DVHeader { return r.hdrCh }
 func (r *fakeRadio) RxFrames() <-chan dstar.DVFrame   { return r.frmCh }
-func (r *fakeRadio) PTT(bool) error                   { return nil }
 
 func (r *fakeRadio) headerCount() int { r.mu.Lock(); defer r.mu.Unlock(); return r.headers }
 
@@ -419,6 +418,26 @@ func TestTXHidePositionStripsRadioGPS(t *testing.T) {
 	}
 	if _, _, ok := rt.GPS().Get(); !ok {
 		t.Error("radio's GPS fix was not cached")
+	}
+}
+
+// A radio with GPS on and no TX message of its own can fill every block with
+// GPS. With the position hidden, those blocks must carry our text message
+// rather than all becoming filler.
+func TestTXHidePositionRadioGPSOnlyCarriesText(t *testing.T) {
+	_, rad, ref := startRouterWith(t, Config{
+		TXText:       "RefConnect by N4VR",
+		HidePosition: func() bool { return true },
+	})
+	radioDPRS := aprs.WrapDPRS("N4VR>API705,DSTAR*:!3513.91N/08051.25W[/")
+	out := transmit(t, rad, ref, radioStream(2*(dstar.MaxSeq+1), dstar.DPRSBlocks(radioDPRS)))
+
+	text, dprs := decodeSlowData(out)
+	if text != "RefConnect by N4VR  " {
+		t.Errorf("text message = %q, want ours", text)
+	}
+	if len(dprs) != 0 {
+		t.Errorf("DPRS = %q, want none with the position hidden", dprs)
 	}
 }
 

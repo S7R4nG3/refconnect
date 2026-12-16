@@ -2,7 +2,7 @@
 **.app
 **CLAUDE.md*
 *.claude
-refconnect
+/refconnect
 **.log
 **.exe
 **.pcapng
@@ -10,3 +10,4 @@ refconnect
 **GPS.md*
 **.syso
 **.troubleshooting*
+/.gobin

@@ -11,14 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/S7R4nG3/refconnect/internal/debuglog"
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 	"github.com/S7R4nG3/refconnect/internal/linkstats"
 	"github.com/S7R4nG3/refconnect/internal/protocol"
 )
-
-// dextraLogRXPackets controls verbose hex-dump logging of non-keepalive inbound
-// packets. Disable for production to reduce log noise.
-const dextraLogRXPackets = false
 
 const (
 	keepaliveInterval = 5 * time.Second
@@ -173,7 +170,6 @@ func (c *Client) SendHeader(hdr dstar.DVHeader) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("dextra: TX header packet (%d bytes):\n%s", len(pkt), hex.Dump(pkt))
 	// Send header twice for UDP reliability.
 	for i := 0; i < 2; i++ {
 		if _, err = conn.WriteToUDP(pkt, addr); err != nil {
@@ -230,7 +226,7 @@ func (c *Client) rxLoop() {
 			c.stats.Control(time.Now())
 			continue
 		}
-		if dextraLogRXPackets {
+		if debuglog.Enabled() { // hex dump of every non-keepalive packet
 			show := min(n, 64)
 			log.Printf("dextra: RX %d bytes from %s (byte[0]=0x%02X):\n%s",
 				n, fromAddr, buf[0], hex.Dump(buf[:show]))

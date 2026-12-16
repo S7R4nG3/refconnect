@@ -16,18 +16,6 @@ package dstar
 // gpsSegHeaderMask is the high nibble that marks a GPS-data slow-data segment.
 const gpsSegHeaderMask = 0x30
 
-// nextDataSeq advances seq by one (mod 21). If the new seq lands on a
-// sync frame (0), the sync triplet is appended to out and seq advances
-// again so the caller always gets a data-frame sequence number.
-func nextDataSeq(seq uint8, out *[][3]byte) uint8 {
-	seq = (seq + 1) % (MaxSeq + 1)
-	if seq == 0 {
-		*out = append(*out, SyncSlowData)
-		seq = (seq + 1) % (MaxSeq + 1)
-	}
-	return seq
-}
-
 // DPRSBlocks chunks a DPRS sentence into unscrambled 6-byte GPS-data
 // slow-data blocks: a header byte (0x30 | payload length) followed by up to
 // 5 payload bytes, right-padded with 0x00.
@@ -44,44 +32,14 @@ func DPRSBlocks(sentence string) [][6]byte {
 	return blocks
 }
 
-// EncodeDPRSFrames chunks a DPRS sentence into scrambled slow-data triplets,
-// one per outgoing D-STAR voice frame. startSeq is the sequence number of
-// the first emitted frame; each subsequent frame increments seq (mod 21),
-// matching how the voice TX path numbers frames.
-//
-// Sync frames (seq == 0) are automatically inserted with the D-STAR sync
-// pattern so that receivers can locate superframe boundaries.
-//
-// Returns a slice of [3]byte triplets (already scrambled) ready to drop
-// into consecutive DVFrame.SlowData fields.
-func EncodeDPRSFrames(sentence string, startSeq uint8) [][3]byte {
-	var out [][3]byte
-	seq := startSeq
-
-	// If we're starting on a sync frame, emit sync first.
-	if seq == 0 {
-		out = append(out, SyncSlowData)
-		seq = (seq + 1) % (MaxSeq + 1)
-	}
-
-	for _, seg := range DPRSBlocks(sentence) {
-		// Emit across two consecutive voice frames.
-		out = append(out, ScrambleSlowData([3]byte{seg[0], seg[1], seg[2]}, seq))
-		seq = nextDataSeq(seq, &out)
-		out = append(out, ScrambleSlowData([3]byte{seg[3], seg[4], seg[5]}, seq))
-		seq = nextDataSeq(seq, &out)
-	}
-	return out
-}
-
 // DPRSDecoder accumulates slow-data bytes across voice frames and yields
 // complete DPRS sentences (including the "$$CRC" prefix and trailing "\r")
 // as they are assembled. It is not safe for concurrent use.
 type DPRSDecoder struct {
 	// halfSeg holds the first 3 unscrambled bytes of a 6-byte segment while
 	// we wait for the second frame.
-	halfSeg    [3]byte
-	haveHalf   bool
+	halfSeg  [3]byte
+	haveHalf bool
 	// buf is the running payload accumulated from segment bodies. A sentence
 	// is considered complete once it contains a "$$CRC" prefix and a "\r".
 	buf []byte

@@ -4,8 +4,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -13,14 +15,17 @@ import (
 
 // Config is the root application configuration struct.
 type Config struct {
-	Version            int              `yaml:"version"`
-	Callsign           string           `yaml:"callsign"`
-	CallsignSuffix     string           `yaml:"callsign_suffix"` // gateway module letter appended to callsign, e.g. "D"
-	Radio              RadioConfig      `yaml:"radio"`
-	Reflectors         []ReflectorEntry `yaml:"reflectors"`
-	LastUsedReflector  string           `yaml:"last_used_reflector"`
-	APRS               APRSConfig       `yaml:"aprs"`
-	UI                 UIConfig         `yaml:"ui"`
+	Version           int              `yaml:"version"`
+	Callsign          string           `yaml:"callsign"`
+	CallsignSuffix    string           `yaml:"callsign_suffix"` // gateway module letter appended to callsign, e.g. "D"
+	Radio             RadioConfig      `yaml:"radio"`
+	Reflectors        []ReflectorEntry `yaml:"reflectors"`
+	LastUsedReflector string           `yaml:"last_used_reflector"`
+	APRS              APRSConfig       `yaml:"aprs"`
+	UI                UIConfig         `yaml:"ui"`
+	// DebugLog turns on verbose protocol logging in the log file (see
+	// package debuglog). Off by default.
+	DebugLog bool `yaml:"debug_log,omitempty"`
 }
 
 // APRSConfig holds settings for DPRS (APRS over D-STAR slow data) beaconing.
@@ -30,14 +35,14 @@ type Config struct {
 // is skipped until a fix arrives. The beacon uses the main callsign with a
 // static "-1" SSID (APRS "Primary Station").
 type APRSConfig struct {
-	Enabled              bool    `yaml:"enabled"`
-	Symbol               string  `yaml:"symbol"`        // APRS symbol character, e.g. ">" (car), "-" (house)
-	SymbolTable          string  `yaml:"symbol_table"`  // "/" (primary) or "\\" (alternate)
-	Comment              string  `yaml:"comment"`       // APRS status text appended to position reports
-	BeaconIntervalMinutes int    `yaml:"beacon_interval_minutes"`
-	SendOnConnect        bool    `yaml:"send_on_connect"`
-	Latitude             float64 `yaml:"latitude"`      // static fallback latitude (decimal degrees, + = N)
-	Longitude            float64 `yaml:"longitude"`     // static fallback longitude (decimal degrees, + = E)
+	Enabled               bool    `yaml:"enabled"`
+	Symbol                string  `yaml:"symbol"`       // APRS symbol character, e.g. ">" (car), "-" (house)
+	SymbolTable           string  `yaml:"symbol_table"` // "/" (primary) or "\\" (alternate)
+	Comment               string  `yaml:"comment"`      // APRS status text appended to position reports
+	BeaconIntervalMinutes int     `yaml:"beacon_interval_minutes"`
+	SendOnConnect         bool    `yaml:"send_on_connect"`
+	Latitude              float64 `yaml:"latitude"`  // static fallback latitude (decimal degrees, + = N)
+	Longitude             float64 `yaml:"longitude"` // static fallback longitude (decimal degrees, + = E)
 }
 
 // HasStaticPosition returns true if the user has configured a non-zero
@@ -74,7 +79,7 @@ type ReflectorEntry struct {
 
 // UIConfig holds window and display preferences.
 type UIConfig struct {
-	Theme        string  `yaml:"theme"`         // "dark", "light", "system"
+	Theme        string  `yaml:"theme"` // "dark", "light", "system"
 	LogMaxLines  int     `yaml:"log_max_lines"`
 	WindowWidth  float32 `yaml:"window_width"`
 	WindowHeight float32 `yaml:"window_height"`
@@ -150,4 +155,18 @@ func Save(c *Config) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "config.yaml"), data, 0o644)
+}
+
+// GatewayCall constructs the full 8-char D-STAR gateway callsign from the
+// stored base callsign and suffix letter (e.g. "KR4GCQ" + "D" → "KR4GCQ D").
+func GatewayCall(callsign, suffix string) string {
+	s := strings.ToUpper(suffix)
+	if len(s) != 1 || (s[0] != ' ' && (s[0] < 'A' || s[0] > 'Z')) {
+		s = " "
+	}
+	base := strings.ToUpper(strings.TrimSpace(callsign))
+	if len(base) > 7 {
+		base = base[:7]
+	}
+	return fmt.Sprintf("%-7s%s", base, s)
 }

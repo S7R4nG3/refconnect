@@ -3,7 +3,6 @@
 package radio
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"strings"
@@ -49,49 +48,12 @@ func (f *fakeModem) run() {
 			continue
 		}
 		rx = append(rx, buf[:n]...)
-		for {
-			i := bytes.IndexByte(rx, mmdvmFrameStart)
-			if i < 0 {
-				rx = rx[:0]
-				break
-			}
-			rx = rx[i:]
-			if len(rx) < 3 {
-				break
-			}
-			if rx[1] < 3 {
-				rx = rx[1:]
-				continue
-			}
-			if len(rx) < int(rx[1]) {
-				break
-			}
-			cmd := rx[2]
-			rx = rx[rx[1]:]
+		rx = mmdvmCommands(rx, func(cmd byte) {
 			if !f.mute.Load() {
-				f.reply(cmd)
+				modemReply(f.master, cmd)
 			}
-		}
+		})
 	}
-}
-
-func (f *fakeModem) reply(cmd byte) {
-	switch cmd {
-	case mmdvmGetVersion:
-		mmdvmWriteFrame(f.master, mmdvmGetVersion, append([]byte{1}, "TH-D75 RTM1.00"...)) //nolint:errcheck
-	case mmdvmGetStatus:
-		mmdvmWriteFrame(f.master, mmdvmGetStatus, []byte{mmdvmModeDStar, 0, 0, 10}) //nolint:errcheck
-	case mmdvmSetConfig, mmdvmSetMode, mmdvmSetFreq:
-		mmdvmWriteFrame(f.master, mmdvmACK, []byte{cmd}) //nolint:errcheck
-	}
-}
-
-// shortenLinkTimings speeds up the supervisor for tests.
-func shortenLinkTimings(t *testing.T) {
-	t.Helper()
-	lt, ri, mi := linkTimeout, reopenInterval, modemInitDelay
-	linkTimeout, reopenInterval, modemInitDelay = time.Second, 100*time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { linkTimeout, reopenInterval, modemInitDelay = lt, ri, mi })
 }
 
 func waitNote(t *testing.T, notes <-chan string, want string, within time.Duration) {

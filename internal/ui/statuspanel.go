@@ -12,6 +12,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/S7R4nG3/refconnect/internal/heard"
 	"github.com/S7R4nG3/refconnect/internal/linkstats"
 )
 
@@ -54,11 +55,10 @@ func buildStatusPanel(a *App) fyne.CanvasObject {
 	health := newLinkHealth(a.overlay)
 
 	table := newHeardTable()
-	a.heard.onChange = func() {
-		rows := a.heard.rows()
-		fyne.Do(func() { table.setRows(rows) })
+	a.onHeard = table.setRows
+	if a.sess != nil {
+		table.setRows(a.sess.HeardRows())
 	}
-	table.setRows(a.heard.rows())
 	// Inset to line up with the labels' text.
 	pad := theme.InnerPadding()
 	tableInset := container.New(layout.NewCustomPaddedLayout(0, theme.Padding(), pad, pad), table)
@@ -190,7 +190,7 @@ func (r *activityLightRenderer) Destroy() {}
 // short with an ellipsis.
 var heardColumns = [4]struct{ title, sample string }{
 	{"Time", "88:88:88"},
-	{"Callsign", "WW8WWW"}, // heardCallLen of the widest characters
+	{"Callsign", "WW8WWW"}, // heard.CallLen of the widest characters
 	{"Message", ""},
 	{"Target", "REF001 C"},
 }
@@ -202,11 +202,11 @@ const heardMessageCol = 2
 const heardMinRows = 5
 
 // heardTable shows the Last Heard list: a header row and as many stations as
-// fit (at least heardMinRows, at most heardKeep), newest first. A station still transmitting is drawn bold in the
+// fit (at least heardMinRows, at most heard.Keep), newest first. A station still transmitting is drawn bold in the
 // colour of its RX (blue) or TX (red) light.
 type heardTable struct {
 	widget.BaseWidget
-	rows []heardRow
+	rows []heard.Row
 }
 
 func newHeardTable() *heardTable {
@@ -216,7 +216,7 @@ func newHeardTable() *heardTable {
 }
 
 // setRows replaces the rows shown; call on the UI thread.
-func (t *heardTable) setRows(rows []heardRow) {
+func (t *heardTable) setRows(rows []heard.Row) {
 	t.rows = rows
 	t.Refresh()
 }
@@ -238,7 +238,7 @@ func (t *heardTable) CreateRenderer() fyne.WidgetRenderer {
 type heardTableRenderer struct {
 	table  *heardTable
 	header [len(heardColumns)]*canvas.Text
-	cells  [heardKeep][len(heardColumns)]*canvas.Text
+	cells  [heard.Keep][len(heardColumns)]*canvas.Text
 	empty  *canvas.Text
 }
 
@@ -269,11 +269,11 @@ func (r *heardTableRenderer) lineHeight() float32 {
 // rowGap is the space between rows.
 func rowGap() float32 { return theme.Padding() / 2 }
 
-// rowsFit is how many rows fit in a table height, at most heardKeep.
+// rowsFit is how many rows fit in a table height, at most heard.Keep.
 func (r *heardTableRenderer) rowsFit(height float32) int {
 	top := r.header[0].MinSize().Height + theme.Padding()
 	n := int((height-top+rowGap())/(r.lineHeight()+rowGap()) + 0.01) // + rounding slack
-	return max(0, min(n, heardKeep))
+	return max(0, min(n, heard.Keep))
 }
 
 func (r *heardTableRenderer) Layout(size fyne.Size) {
@@ -359,7 +359,7 @@ func (r *heardTableRenderer) Refresh() {
 	r.empty.Refresh()
 
 	for i := range r.cells {
-		var row heardRow
+		var row heard.Row
 		if i < len(r.table.rows) {
 			row = r.table.rows[i]
 		}

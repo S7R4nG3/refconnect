@@ -1,15 +1,21 @@
 package ui
 
 import (
+	"log"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/data/binding"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/S7R4nG3/refconnect/internal/config"
+	"github.com/S7R4nG3/refconnect/internal/debuglog"
 )
 
 // buildLogPanel puts the scrollable log (hidden by default) under body in a
 // newLogSplit, and returns the split with a small toggle button intended for
-// placement in the window footer. Clicking the button shows or hides the log.
+// placement in the window footer. Clicking the button shows or hides the log,
+// which has the debug logging switch above it.
 func buildLogPanel(a *App, body fyne.CanvasObject) (split *container.Split, toggleBtn *widget.Button) {
 	list := widget.NewListWithData(
 		a.logLines,
@@ -30,8 +36,10 @@ func buildLogPanel(a *App, body fyne.CanvasObject) (split *container.Split, togg
 		}
 	}))
 
-	logContent := container.NewVScroll(list)
-	logContent.SetMinSize(fyne.NewSize(0, 200))
+	scroll := container.NewVScroll(list)
+	scroll.SetMinSize(fyne.NewSize(0, 200))
+	debugRow, _ := debugLogRow(a)
+	logContent := container.NewBorder(debugRow, nil, nil, nil, scroll)
 	logContent.Hide()
 
 	split = newLogSplit(body, logContent)
@@ -49,6 +57,22 @@ func buildLogPanel(a *App, body fyne.CanvasObject) (split *container.Split, togg
 	})
 
 	return split, btn
+}
+
+// debugLogRow is the switch for verbose protocol logging (package debuglog),
+// styled like the footer's Dark mode switch. The detail goes to the log file,
+// not the activity log below it.
+func debugLogRow(a *App) (fyne.CanvasObject, *toggleSwitch) {
+	sw := newToggleSwitch(a.cfg.DebugLog, func(on bool) {
+		debuglog.Set(on)
+		a.cfg.DebugLog = on
+		if err := config.Save(a.cfg); err != nil {
+			log.Printf("config save: %v", err)
+		}
+	})
+	hint := widget.NewLabel("detailed, to the log file")
+	hint.Importance = widget.LowImportance
+	return container.NewHBox(widget.NewLabel("Debug logging"), sw, hint), sw
 }
 
 // newLogSplit stacks body above the log with a draggable divider between

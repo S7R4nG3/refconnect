@@ -1,4 +1,6 @@
-package ui
+// Package heard keeps a Pi-Star style Last Heard list of the stations heard
+// on a link, shared by the desktop and Android front ends.
+package heard
 
 import (
 	"strings"
@@ -8,19 +10,18 @@ import (
 	"github.com/S7R4nG3/refconnect/internal/dstar"
 )
 
-// heardKeep is how many stations the Last Heard list keeps. The table shows
-// as many as fit (at least heardMinRows); drag the divider under it to see
-// more.
-const heardKeep = 50
+// Keep is how many stations the Last Heard list keeps. The desktop table shows
+// as many as fit; drag the divider under it to see more.
+const Keep = 50
 
-// heardCallLen is how many characters of a callsign the list shows; the
+// CallLen is how many characters of a callsign the list shows; the
 // rest (e.g. a module letter) and the MyCall suffix are left off.
-const heardCallLen = 6
+const CallLen = 6
 
-// heardEntry is one station in the Last Heard list.
-type heardEntry struct {
+// entry is one station in the Last Heard list.
+type entry struct {
 	call     string // MyCall, trimmed
-	target   string // reflector or repeater and module it went to (heardTarget)
+	target   string // reflector or repeater and module it went to (Target)
 	net      bool   // heard from the network (reflector), not our own radio
 	streamID uint16 // network stream ID; 0 for our radio
 	start    time.Time
@@ -29,19 +30,19 @@ type heardEntry struct {
 	dec      *dstar.TextDecoder // decodes msg from this transmission's slow data
 }
 
-// heardRow is a Last Heard entry formatted for display, in the Time,
+// Row is a Last Heard entry formatted for display, in the Time,
 // Callsign, Message and Target columns of a D-STAR last heard list. Net and
 // Active pick the colour of a station still transmitting.
-type heardRow struct {
+type Row struct {
 	Time, Callsign, Target, Message string
 	Net, Active                     bool
 }
 
-// heardTarget is the reflector or repeater, with module, a transmission went
+// Target is the reflector or repeater, with module, a transmission went
 // to: RPT2 ("REF001 C"), or for a gateway RPT2 ("W4ABC  G") the module RPT1
 // names on the same callsign ("W4ABC  B"). Runs of padding are shown as one
 // space ("W4ABC B").
-func heardTarget(h dstar.DVHeader) string {
+func Target(h dstar.DVHeader) string {
 	t := h.RPT2
 	if len(h.RPT2) == 8 && h.RPT2[7] == 'G' && len(h.RPT1) == 8 &&
 		strings.EqualFold(h.RPT1[:7], h.RPT2[:7]) && h.RPT1[7] >= 'A' && h.RPT1[7] <= 'Z' {
@@ -50,21 +51,21 @@ func heardTarget(h dstar.DVHeader) string {
 	return strings.Join(strings.Fields(t), " ")
 }
 
-// heardList is the Last Heard list: one entry per callsign, newest first,
-// at most heardKeep. It is fed from the router's event goroutine; onChange
+// List is the Last Heard list: one entry per callsign, newest first,
+// at most Keep. It is fed from the router's event goroutine; OnChange
 // (if set) is called after every change, off the UI thread.
-type heardList struct {
+type List struct {
 	mu       sync.Mutex
-	entries  []heardEntry
+	entries  []entry
 	link     string // linked reflector/repeater and module ("REF001 C"); "" = none
-	onChange func()
+	OnChange func()
 }
 
 // setLink sets the reflector or repeater (call, module) the station is
 // linked to. Only network transmissions to it are listed; others, such as
 // a link command a user sends their own gateway through the reflector
 // (RPT2 "KK4BXE  G", URCALL "REF077CL"), are left out.
-func (l *heardList) setLink(call string, module byte) {
+func (l *List) SetLink(call string, module byte) {
 	link := ""
 	if call = strings.TrimSpace(call); call != "" && module != 0 {
 		link = strings.ToUpper(call) + " " + string(module)
@@ -78,18 +79,18 @@ func (l *heardList) setLink(call string, module byte) {
 // already being heard keeps its start time. A station's last message is
 // kept until its new transmission carries one. A network transmission to
 // anywhere but the linked reflector/repeater is ignored.
-func (l *heardList) start(h dstar.DVHeader, net bool, now time.Time) {
+func (l *List) Start(h dstar.DVHeader, net bool, now time.Time) {
 	call := strings.TrimSpace(h.MyCall)
 	if call == "" {
 		return
 	}
-	target := heardTarget(h)
+	target := Target(h)
 	l.mu.Lock()
 	if net && l.link != "" && !strings.EqualFold(target, l.link) {
 		l.mu.Unlock()
 		return
 	}
-	e := heardEntry{
+	e := entry{
 		call:     call,
 		target:   target,
 		net:      net,
@@ -98,7 +99,7 @@ func (l *heardList) start(h dstar.DVHeader, net bool, now time.Time) {
 		active:   true,
 		dec:      &dstar.TextDecoder{},
 	}
-	kept := make([]heardEntry, 0, heardKeep)
+	kept := make([]entry, 0, Keep)
 	for _, old := range l.entries {
 		if old.call == call {
 			e.msg = old.msg
@@ -110,9 +111,9 @@ func (l *heardList) start(h dstar.DVHeader, net bool, now time.Time) {
 		}
 		kept = append(kept, old)
 	}
-	l.entries = append([]heardEntry{e}, kept...)
-	if len(l.entries) > heardKeep {
-		l.entries = l.entries[:heardKeep]
+	l.entries = append([]entry{e}, kept...)
+	if len(l.entries) > Keep {
+		l.entries = l.entries[:Keep]
 	}
 	l.mu.Unlock()
 	l.changed()
@@ -121,7 +122,7 @@ func (l *heardList) start(h dstar.DVHeader, net bool, now time.Time) {
 // frame records a voice frame: its slow data feeds the station's text
 // message, and an End frame ends its transmission. A network frame is
 // matched to its entry by stream ID when it has one.
-func (l *heardList) frame(f dstar.DVFrame, net bool) {
+func (l *List) Frame(f dstar.DVFrame, net bool) {
 	l.mu.Lock()
 	changed := false
 	for i := range l.entries {
@@ -151,7 +152,7 @@ func (l *heardList) frame(f dstar.DVFrame, net bool) {
 // endAll ends every transmission still marked active from the network
 // (net true) or our radio (net false), e.g. when voice stops without an
 // End frame or the link goes down.
-func (l *heardList) endAll(net bool) {
+func (l *List) EndAll(net bool) {
 	l.mu.Lock()
 	ended := false
 	for i := range l.entries {
@@ -167,19 +168,19 @@ func (l *heardList) endAll(net bool) {
 	}
 }
 
-func (l *heardList) changed() {
-	if l.onChange != nil {
-		l.onChange()
+func (l *List) changed() {
+	if l.OnChange != nil {
+		l.OnChange()
 	}
 }
 
 // rows returns the list formatted for display, newest first.
-func (l *heardList) rows() []heardRow {
+func (l *List) Rows() []Row {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	rows := make([]heardRow, len(l.entries))
+	rows := make([]Row, len(l.entries))
 	for i, e := range l.entries {
-		r := heardRow{
+		r := Row{
 			Time:     e.start.Format("15:04:05"),
 			Callsign: e.call,
 			Target:   e.target,
@@ -187,8 +188,8 @@ func (l *heardList) rows() []heardRow {
 			Net:      e.net,
 			Active:   e.active,
 		}
-		if c := []rune(r.Callsign); len(c) > heardCallLen {
-			r.Callsign = strings.TrimSpace(string(c[:heardCallLen]))
+		if c := []rune(r.Callsign); len(c) > CallLen {
+			r.Callsign = strings.TrimSpace(string(c[:CallLen]))
 		}
 		rows[i] = r
 	}

@@ -8,6 +8,9 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/data/binding"
 	"fyne.io/fyne/v2/test"
+
+	"github.com/S7R4nG3/refconnect/internal/config"
+	"github.com/S7R4nG3/refconnect/internal/debuglog"
 )
 
 // logWindow builds a window holding a fixed-height body above the log
@@ -15,7 +18,7 @@ import (
 func logWindow(t *testing.T) (*App, fyne.Window, func()) {
 	t.Helper()
 	test.NewTempApp(t)
-	a := &App{logLines: binding.NewStringList()}
+	a := &App{logLines: binding.NewStringList(), cfg: config.Default()}
 	body := canvas.NewRectangle(nil)
 	body.SetMinSize(fyne.NewSize(400, 300))
 	split, btn := buildLogPanel(a, body)
@@ -27,7 +30,7 @@ func logWindow(t *testing.T) (*App, fyne.Window, func()) {
 // divider makes it taller; closing it gives the body the whole window again.
 func TestLogsResizable(t *testing.T) {
 	test.NewTempApp(t)
-	a := &App{logLines: binding.NewStringList()}
+	a := &App{logLines: binding.NewStringList(), cfg: config.Default()}
 	body := canvas.NewRectangle(nil)
 	body.SetMinSize(fyne.NewSize(400, 300))
 	split, btn := buildLogPanel(a, body)
@@ -36,8 +39,8 @@ func TestLogsResizable(t *testing.T) {
 	a.win.Resize(fyne.NewSize(1400, 1000))
 
 	test.Tap(btn)
-	if h := logContent.Size().Height; h < 195 || h > 205 {
-		t.Fatalf("log opened %v tall, want its 200 minimum", h)
+	if h, min := logContent.Size().Height, logContent.MinSize().Height; h < min-5 || h > min+5 {
+		t.Fatalf("log opened %v tall, want its %v minimum", h, min)
 	}
 	split.SetOffset(0.4) // drag the divider up
 	if h := logContent.Size().Height; h < 500 {
@@ -92,5 +95,28 @@ func TestLogsKeepUserResize(t *testing.T) {
 	toggle()
 	if h := w.Canvas().Size().Height; h != 1000 {
 		t.Fatalf("height after closing the log = %v, want the user's 1000", h)
+	}
+}
+
+// The debug logging switch turns verbose logging on and saves the choice.
+func TestDebugLogSwitch(t *testing.T) {
+	test.NewTempApp(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // config.Save writes here, not the real config
+	t.Cleanup(func() { debuglog.Set(false) })
+	a := &App{cfg: config.Default()}
+	_, sw := debugLogRow(a)
+	if sw.checked {
+		t.Fatal("checked by default")
+	}
+	test.Tap(sw)
+	if !debuglog.Enabled() || !a.cfg.DebugLog {
+		t.Fatalf("after tap: debuglog %v, cfg %v; want both on", debuglog.Enabled(), a.cfg.DebugLog)
+	}
+	saved, err := config.Load()
+	if err != nil || !saved.DebugLog {
+		t.Fatalf("saved config DebugLog = %v (err %v), want true", saved != nil && saved.DebugLog, err)
+	}
+	if _, sw := debugLogRow(&App{cfg: saved}); !sw.checked {
+		t.Fatal("a saved true doesn't start checked")
 	}
 }

@@ -2,7 +2,7 @@
 
 # RefConnect
 
-A D-STAR reflector client for macOS, Windows, and Linux that connects your D-STAR radio to internet-based reflectors via serial port. Supports DExtra (XRF), DPlus (REF), XLX, and DCS reflectors, and can link directly to a repeater's gateway.
+A D-STAR reflector client for macOS, Windows, and Linux that connects your D-STAR radio to internet-based reflectors via serial port. Supports DExtra (XRF), DPlus (REF), XLX, URF, and DCS reflectors, and can link directly to a repeater's gateway.
 
 ![RefConnect Screenshot](docs/screenshot.png)
 
@@ -11,7 +11,7 @@ A D-STAR reflector client for macOS, Windows, and Linux that connects your D-STA
 ## Features
 
 - Multi-OS Support! (Linux/MacOS/Windows)
-- Connect to REF/XRF/XLX/DCS reflectors via the DPlus, DExtra and DCS protocols
+- Connect to REF/XRF/XLX/URF/DCS reflectors via the DPlus, DExtra and DCS protocols
 - Link straight to a repeater's gateway (DPlus, DExtra or DCS) with the Reflector ⟷ Repeater switch
 - Supports ICOM (DV Gateway Terminal) and Kenwood (MMDVM) radio protocols
 - Automatic radio detection — recognises the Icom IC-705, ID-52 and ID-52 PLUS and the Kenwood TH-D75 (USB, or Bluetooth on Linux and Windows), picks the right port and protocol, and probes unidentified ports for an Icom radio (e.g. an IC-9700 on its DATA jack via a USB-serial cable)
@@ -135,8 +135,8 @@ While linked, a coloured dot under the link state rates the connection, with the
 | Dot | Means |
 |---|---|
 | 🟢 Good | under 1% loss, and keepalives arriving on time |
-| 🟡 Fair | 1–3% loss, or a keepalive late |
-| 🟠 Poor | 3–10% loss, or two or more keepalives missed in a row |
+| 🟡 Fair | 1–3% loss, or a keepalive late (nothing received for at least 3 s) |
+| 🟠 Poor | 3–10% loss, or two or more keepalives missed in a row (at least 6 s) |
 | 🔴 Bad | 10% or more loss, or nothing received for several keepalive intervals (at least 10 s) |
 
 Hover over the dot to see a graph of the last 5 minutes' packet loss, a bar for every 10 seconds in the same colours. Faded bars come from only a few packets, such as an idle link's keepalives, where a single lost packet makes a large percentage.

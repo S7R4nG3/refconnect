@@ -74,12 +74,12 @@ const headerNoCRC = dstar.HeaderBytes - 2 // 39
 
 // Packet sizes.
 const (
-	connectPacketLen       = 519
-	disconnectShortLen     = 11
-	disconnectLongLen      = 19
-	pollPacketLen          = 17
-	voicePacketLen         = 100
-	voiceTagLen            = 4
+	connectPacketLen   = 519
+	disconnectShortLen = 11
+	disconnectLongLen  = 19
+	pollPacketLen      = 17
+	voicePacketLen     = 100
+	voiceTagLen        = 4
 )
 
 // voiceTag is the 4-byte ASCII prefix on DCS voice/data packets.
@@ -96,7 +96,7 @@ var clientInfoHTML = []byte("<img src=\"https://github.com/S7R4nG3/refconnect/ra
 func buildConnectPacket(callsign string, localModule, targetModule byte, reflectorCall string) []byte {
 	pkt := make([]byte, connectPacketLen)
 	cs := dstar.PadCallsign(callsign, 8)
-	copy(pkt[0:8], cs[:8])  // full 8-char callsign (space-padded)
+	copy(pkt[0:8], cs[:8]) // full 8-char callsign (space-padded)
 	pkt[8] = localModule   // module letter in the protocol field
 	pkt[9] = targetModule
 	pkt[10] = 0x00

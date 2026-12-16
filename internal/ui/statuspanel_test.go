@@ -12,6 +12,7 @@ import (
 	"fyne.io/fyne/v2/test"
 
 	"github.com/S7R4nG3/refconnect/internal/dstar"
+	"github.com/S7R4nG3/refconnect/internal/heard"
 )
 
 // An activity light is lit in its colour while its binding is true, and has
@@ -55,7 +56,10 @@ func TestStatusPanelShowsLastHeard(t *testing.T) {
 	if table == nil {
 		t.Fatal("no Last Heard table in the status panel")
 	}
-	a.heard.start(dstar.DVHeader{MyCall: "VK5ACX  ", MyCallSuffix: "ID51", YourCall: "CQCQCQ  "}, true, time.Now())
+	// The session passes its Last Heard rows to the listener.
+	var heardList heard.List
+	heardList.Start(dstar.DVHeader{MyCall: "VK5ACX  ", MyCallSuffix: "ID51", YourCall: "CQCQCQ  "}, true, time.Now())
+	appListener{a}.Heard(heardList.Rows())
 	waitFor(t, "the table to show the station", func() bool {
 		var n int
 		var call string
@@ -74,9 +78,9 @@ func TestStatusPanelShowsLastHeard(t *testing.T) {
 func TestHeardTableShowsRowsThatFit(t *testing.T) {
 	test.NewTempApp(t)
 	table := newHeardTable()
-	rows := make([]heardRow, 20)
+	rows := make([]heard.Row, 20)
 	for i := range rows {
-		rows[i] = heardRow{Time: "12:00:00", Callsign: fmt.Sprintf("K%dAA", i), Target: "REF001 C"}
+		rows[i] = heard.Row{Time: "12:00:00", Callsign: fmt.Sprintf("K%dAA", i), Target: "REF001 C"}
 	}
 	table.setRows(rows)
 	w := test.NewTempWindow(t, table)
@@ -112,7 +116,7 @@ func TestHeardTableFitsMessage(t *testing.T) {
 	test.NewTempApp(t)
 	table := newHeardTable()
 	const msg = "Dave in Raleigh, NC!"
-	table.setRows([]heardRow{{Time: "12:00:00", Callsign: "KR4GCQ", Target: "REF001 C", Message: msg}})
+	table.setRows([]heard.Row{{Time: "12:00:00", Callsign: "KR4GCQ", Target: "REF001 C", Message: msg}})
 	w := test.NewTempWindow(t, table)
 	w.SetPadded(false)
 	cell := func() *canvas.Text {
@@ -139,7 +143,7 @@ func TestHeardTableFitsMessage(t *testing.T) {
 func TestHeardTableColumnOrder(t *testing.T) {
 	test.NewTempApp(t)
 	table := newHeardTable()
-	table.setRows([]heardRow{{Time: "12:00:00", Callsign: "KR4GCQ", Message: "Hi", Target: "REF001 C"}})
+	table.setRows([]heard.Row{{Time: "12:00:00", Callsign: "KR4GCQ", Message: "Hi", Target: "REF001 C"}})
 	w := test.NewTempWindow(t, table)
 	w.Resize(fyne.NewSize(500, table.MinSize().Height))
 	x := map[string]float32{}

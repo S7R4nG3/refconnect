@@ -3,13 +3,13 @@
 //
 // Connection is a two-step handshake (per G4KLX ircddbGateway DPlusHandler):
 //
-//  Step 1 — client sends CT_LINK1 (5 bytes): 05 00 18 00 01
-//            server echoes it back.
+//	Step 1 — client sends CT_LINK1 (5 bytes): 05 00 18 00 01
+//	          server echoes it back.
 //
-//  Step 2 — client sends CT_LINK2 login (28 bytes):
-//            1C C0 04 00 + callsign[16] + "DV019999"
-//            server responds with CT_ACK (8 bytes):
-//            08 C0 04 00 4F 4B 52 57  ("OKRW" at bytes [4-7])
+//	Step 2 — client sends CT_LINK2 login (28 bytes):
+//	          1C C0 04 00 + callsign[16] + "DV019999"
+//	          server responds with CT_ACK (8 bytes):
+//	          08 C0 04 00 4F 4B 52 57  ("OKRW" at bytes [4-7])
 //
 // Keepalive: 3 bytes 03 60 00, sent every 1s in both directions.
 // Disconnect: CT_LINK1 with byte[4]=0x00, i.e. 05 00 18 00 00 (sent twice).
@@ -127,7 +127,7 @@ func encodeHeader(streamID [2]byte, hdr dstar.DVHeader) ([]byte, error) {
 
 func encodeVoice(streamID [2]byte, f dstar.DVFrame) []byte {
 	pkt := make([]byte, voicePacketLen)
-	pkt[0] = voicePacketLen // 0x1D
+	pkt[0] = voicePacketLen  // 0x1D
 	pkt[1] = dplusDataMarker // 0x80
 	copy(pkt[2:6], dsvtMagic[:])
 	pkt[6] = typeVoice
