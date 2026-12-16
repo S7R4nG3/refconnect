@@ -13,6 +13,8 @@ object Reflectors {
         Family("XRF", "DExtra", 30001, "openquad.net"),
         Family("XLX", "DExtra", 30001, ""),
         Family("DCS", "DCS", 30051, "xreflector.net"),
+        // URF reflectors (urfd) take DExtra like XLX; they share no DNS domain.
+        Family("URF", "DExtra", 30001, ""),
     )
 
     fun family(prefix: String): Family = families.firstOrNull { it.prefix == prefix } ?: families[0]

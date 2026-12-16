@@ -2,7 +2,7 @@
 
 # RefConnect
 
-A D-STAR reflector client for macOS, Windows, and Linux that connects your D-STAR radio to internet-based reflectors via serial port. Supports DExtra (XRF), DPlus (REF), XLX, and DCS reflectors, and can link directly to a repeater's gateway.
+A D-STAR reflector client for macOS, Windows, and Linux that connects your D-STAR radio to internet-based reflectors via serial port. Supports DExtra (XRF), DPlus (REF), XLX, URF, and DCS reflectors, and can link directly to a repeater's gateway.
 
 ![RefConnect Screenshot](docs/screenshot.png)
 
@@ -11,7 +11,7 @@ A D-STAR reflector client for macOS, Windows, and Linux that connects your D-STA
 ## Features
 
 - Multi-OS Support! (Linux/MacOS/Windows)
-- Connect to REF/XRF/XLX/DCS reflectors via the DPlus, DExtra and DCS protocols
+- Connect to REF/XRF/XLX/URF/DCS reflectors via the DPlus, DExtra and DCS protocols
 - Link straight to a repeater's gateway (DPlus, DExtra or DCS) with the Reflector ⟷ Repeater switch
 - Supports ICOM (DV Gateway Terminal) and Kenwood (MMDVM) radio protocols
 - Automatic radio detection — recognises the Icom IC-705, ID-52 and ID-52 PLUS and the Kenwood TH-D75 (USB, or Bluetooth on Linux and Windows), picks the right port and protocol, and probes unidentified ports for an Icom radio (e.g. an IC-9700 on its DATA jack via a USB-serial cable)

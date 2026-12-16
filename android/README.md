@@ -2,7 +2,7 @@
 
 A native Android front end for RefConnect. The UI is Kotlin and Jetpack Compose. The D-STAR work runs in the same Go code as the desktop app (`internal/…`: protocol clients, router, DV Gateway Terminal framer, Last Heard list), compiled into an AAR with `gomobile bind`.
 
-**Status: early milestone.** It covers an Icom IC-705 on USB OTG and a Kenwood TH-D75 on USB-C or Bluetooth (MMDVM, Reflector TERM mode), linking to REF (DPlus), XRF/XLX (DExtra) or DCS reflectors, or to a repeater gateway. It shows link state with a link quality indicator (tap it for the last 5 minutes' packet loss), RX/TX lights, Last Heard and an activity log, and a foreground service keeps the link up with the screen off. Radio Check (in the radio card, while not linked) records your next transmission and plays it back to the radio. Not yet ported: APRS/DPRS, saved profiles, and DV port probing for unrecognised radios. The TH-D75 over Bluetooth hasn't yet been tried with a real radio.
+**Status: early milestone.** It covers an Icom IC-705 on USB OTG and a Kenwood TH-D75 on USB-C or Bluetooth (MMDVM, Reflector TERM mode), linking to REF (DPlus), XRF/XLX/URF (DExtra) or DCS reflectors, or to a repeater gateway. It shows link state with a link quality indicator (tap it for the last 5 minutes' packet loss), RX/TX lights, Last Heard and an activity log, and a foreground service keeps the link up with the screen off. Radio Check (in the radio card, while not linked) records your next transmission and plays it back to the radio. Not yet ported: APRS/DPRS, saved profiles, and DV port probing for unrecognised radios. The TH-D75 over Bluetooth hasn't yet been tried with a real radio.
 
 ## How it fits together
 
