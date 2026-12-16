@@ -65,9 +65,15 @@ const (
 	// missed keepalives may still turn up late before they count as lost.
 	settleAfter = 2
 
-	// badSilence is the longest silence rated Bad regardless of the
-	// keepalive interval (links are declared lost after 30 s).
-	badSilence = 10 * time.Second
+	// fairSilence, poorSilence and badSilence are the shortest silences
+	// rated Fair, Poor and Bad, whatever the keepalive interval (links are
+	// declared lost after 30 s). Without them a far end keepaliving every
+	// 0.5 s would go Fair after 0.75 s, so an ordinary hold-up on Wi-Fi or
+	// mobile data, whose keepalives then all arrive, would change the
+	// colour with no loss to show for it.
+	fairSilence = 3 * time.Second
+	poorSilence = 6 * time.Second
+	badSilence  = 10 * time.Second
 )
 
 // Quality rates a link, from Unknown (no data) through Good to Bad.
@@ -438,9 +444,9 @@ func rate(s Snapshot) Quality {
 	switch {
 	case s.Silence > max(iv*7/2, badSilence):
 		q = Bad
-	case s.Silence > iv*5/2:
+	case s.Silence > max(iv*5/2, poorSilence):
 		q = Poor
-	case s.Silence > iv*3/2:
+	case s.Silence > max(iv*3/2, fairSilence):
 		q = Fair
 	}
 	if s.Expected >= MinSample {

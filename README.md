@@ -135,8 +135,8 @@ While linked, a coloured dot under the link state rates the connection, with the
 | Dot | Means |
 |---|---|
 | 🟢 Good | under 1% loss, and keepalives arriving on time |
-| 🟡 Fair | 1–3% loss, or a keepalive late |
-| 🟠 Poor | 3–10% loss, or two or more keepalives missed in a row |
+| 🟡 Fair | 1–3% loss, or a keepalive late (nothing received for at least 3 s) |
+| 🟠 Poor | 3–10% loss, or two or more keepalives missed in a row (at least 6 s) |
 | 🔴 Bad | 10% or more loss, or nothing received for several keepalive intervals (at least 10 s) |
 
 Hover over the dot to see a graph of the last 5 minutes' packet loss, a bar for every 10 seconds in the same colours. Faded bars come from only a few packets, such as an idle link's keepalives, where a single lost packet makes a large percentage.

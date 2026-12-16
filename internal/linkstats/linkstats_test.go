@@ -138,15 +138,49 @@ func TestSilenceGrades(t *testing.T) {
 		after time.Duration
 		want  Quality
 	}{
+		// A 1 s cadence's own thresholds (1.5 s, 2.5 s) give way to the
+		// floors (3 s, 6 s).
 		{time.Second, Good},
-		{2 * time.Second, Fair},
-		{3 * time.Second, Poor},
-		{5 * time.Second, Poor},
+		{2 * time.Second, Good},
+		{4 * time.Second, Fair},
+		{7 * time.Second, Poor},
 		{11 * time.Second, Bad},
 	} {
 		s := m.Snapshot(last.Add(tc.after))
 		if s.Quality != tc.want {
 			t.Errorf("silent %v: %v, want %v", tc.after, s.Quality, tc.want)
+		}
+	}
+}
+
+// A far end keepaliving every 0.5 s on a link that holds packets back for
+// a second now and then, delivering them all late: no loss, so the rating
+// must stay Good rather than flicker Fair or Poor on each hold-up.
+func TestFastKeepalivesHeldBackStayGood(t *testing.T) {
+	var m Monitor
+	m.Reset(t0)
+	const iv = 500 * time.Millisecond
+	var arrivals []time.Time
+	var held time.Time
+	for i := 1; i <= 240; i++ {
+		sent := t0.Add(time.Duration(i) * iv)
+		if i%10 == 0 {
+			held = sent.Add(time.Second)
+		}
+		at := sent
+		if at.Before(held) {
+			at = held
+		}
+		arrivals = append(arrivals, at)
+	}
+	next := 0
+	for now := t0.Add(10 * time.Second); now.Before(arrivals[len(arrivals)-1]); now = now.Add(100 * time.Millisecond) {
+		for ; next < len(arrivals) && !arrivals[next].After(now); next++ {
+			m.Control(arrivals[next])
+		}
+		if s := m.Snapshot(now); s.Quality != Good {
+			t.Fatalf("at %v (silent %v, interval %v): %v with loss %.3f, want Good",
+				now.Sub(t0), s.Silence, s.KeepaliveInterval, s.Quality, s.Loss)
 		}
 	}
 }
