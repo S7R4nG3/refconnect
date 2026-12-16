@@ -6,7 +6,7 @@ require (
 	fyne.io/fyne/v2 v2.8.4
 	github.com/godbus/dbus/v5 v5.2.4
 	go.bug.st/serial v1.8.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
