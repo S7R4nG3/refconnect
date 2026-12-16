@@ -56,14 +56,6 @@ func (f *fakeModem) run() {
 	}
 }
 
-// shortenLinkTimings speeds up the supervisor for tests.
-func shortenLinkTimings(t *testing.T) {
-	t.Helper()
-	lt, ri, mi := linkTimeout, reopenInterval, modemInitDelay
-	linkTimeout, reopenInterval, modemInitDelay = time.Second, 100*time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { linkTimeout, reopenInterval, modemInitDelay = lt, ri, mi })
-}
-
 func waitNote(t *testing.T, notes <-chan string, want string, within time.Duration) {
 	t.Helper()
 	deadline := time.After(within)

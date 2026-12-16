@@ -130,6 +130,14 @@ func waitLost(t *testing.T, cb *streamCallbacks, within time.Duration) {
 	}
 }
 
+// shortenLinkTimings speeds up the supervisor for tests.
+func shortenLinkTimings(t *testing.T) {
+	t.Helper()
+	lt, ri, mi := linkTimeout, reopenInterval, modemInitDelay
+	linkTimeout, reopenInterval, modemInitDelay = time.Second, 100*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { linkTimeout, reopenInterval, modemInitDelay = lt, ri, mi })
+}
+
 func TestMMDVMStreamHandshakeRxTx(t *testing.T) {
 	shortenLinkTimings(t)
 	modem, conn := newStreamModem(t)
