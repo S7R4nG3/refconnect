@@ -9,7 +9,10 @@ import (
 	"github.com/S7R4nG3/refconnect/internal/logfile"
 )
 
-var logFileOnce sync.Once
+var (
+	logFileOnce sync.Once
+	logFile     io.Closer // the open log file, for tests to close
+)
 
 // StartLogFile copies Go's log to a new timestamped file in dir, pruning old
 // ones (package logfile), while it keeps going to logcat too. Call it once at
@@ -26,6 +29,7 @@ func StartLogFile(dir string) error {
 		// The file stays open for the life of the process. gomobile drops
 		// the date and time from log lines, since logcat adds its own; the
 		// file needs them.
+		logFile = f
 		log.SetOutput(io.MultiWriter(log.Writer(), f))
 		log.SetFlags(log.LstdFlags)
 	})

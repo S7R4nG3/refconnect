@@ -511,16 +511,14 @@ func TestLinkConfigValidate(t *testing.T) {
 	}
 }
 
+// Tests zoneFor rather than SetTimeZone: changing time.Local races with
+// goroutines earlier tests' engines leave winding down.
 func TestSetTimeZone(t *testing.T) {
-	saved := time.Local
-	defer func() { time.Local = saved }()
-
-	SetTimeZone("America/New_York", -5*3600)
-	if got := time.Local.String(); got != "America/New_York" {
+	if got := zoneFor("America/New_York", -5*3600).String(); got != "America/New_York" {
 		t.Errorf("zone = %q, want America/New_York", got)
 	}
-	SetTimeZone("Nowhere/Special", 3600) // unknown: fixed offset
-	if _, off := time.Date(2026, 1, 1, 0, 0, 0, 0, time.Local).Zone(); off != 3600 {
+	loc := zoneFor("Nowhere/Special", 3600) // unknown: fixed offset
+	if _, off := time.Date(2026, 1, 1, 0, 0, 0, 0, loc).Zone(); off != 3600 {
 		t.Errorf("fallback offset = %d, want 3600", off)
 	}
 }
@@ -709,6 +707,12 @@ func TestStartLogFile(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
 	log.SetFlags(0) // as gomobile leaves it
 	dir := t.TempDir()
+	// Runs before TempDir's cleanup: Windows can't delete an open file.
+	t.Cleanup(func() {
+		log.SetOutput(prev)
+		logFile.Close() //nolint:errcheck
+		logFile, logFileOnce = nil, sync.Once{}
+	})
 	if err := StartLogFile(dir); err != nil {
 		t.Fatal(err)
 	}

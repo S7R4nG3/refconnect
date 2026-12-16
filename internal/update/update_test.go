@@ -1,6 +1,9 @@
 package update
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestIsNewer(t *testing.T) {
 	cases := []struct {
@@ -24,8 +27,9 @@ func TestIsNewer(t *testing.T) {
 }
 
 func TestInstallLocation(t *testing.T) {
-	dir, relaunch := installLocation("/opt/refconnect/refconnect")
-	if dir != "/opt/refconnect" || relaunch != "/opt/refconnect/refconnect" {
+	exe := filepath.FromSlash("/opt/refconnect/refconnect")
+	dir, relaunch := installLocation(exe)
+	if dir != filepath.FromSlash("/opt/refconnect") || relaunch != exe {
 		t.Errorf("plain binary: got (%q, %q)", dir, relaunch)
 	}
 }
