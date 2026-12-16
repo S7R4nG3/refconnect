@@ -421,6 +421,26 @@ func TestTXHidePositionStripsRadioGPS(t *testing.T) {
 	}
 }
 
+// A radio with GPS on and no TX message of its own can fill every block with
+// GPS. With the position hidden, those blocks must carry our text message
+// rather than all becoming filler.
+func TestTXHidePositionRadioGPSOnlyCarriesText(t *testing.T) {
+	_, rad, ref := startRouterWith(t, Config{
+		TXText:       "RefConnect by N4VR",
+		HidePosition: func() bool { return true },
+	})
+	radioDPRS := aprs.WrapDPRS("N4VR>API705,DSTAR*:!3513.91N/08051.25W[/")
+	out := transmit(t, rad, ref, radioStream(2*(dstar.MaxSeq+1), dstar.DPRSBlocks(radioDPRS)))
+
+	text, dprs := decodeSlowData(out)
+	if text != "RefConnect by N4VR  " {
+		t.Errorf("text message = %q, want ours", text)
+	}
+	if len(dprs) != 0 {
+		t.Errorf("DPRS = %q, want none with the position hidden", dprs)
+	}
+}
+
 // The far end drops headers that don't name it the way it routes them.
 func TestRewriteHeaderForLinkTarget(t *testing.T) {
 	cases := []struct {
