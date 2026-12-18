@@ -360,10 +360,10 @@ func TestTXWithoutPositionPassesRadioFiller(t *testing.T) {
 	}
 }
 
-// An IC-705 with a TX message and GPS interleaves the two. Its message must
-// be replaced by ours and its GPS must reach the reflector intact, rather
-// than our position being mixed in.
-func TestTXReplacesRadioTextKeepsRadioGPS(t *testing.T) {
+// An IC-705 with a TX message and GPS interleaves the two. Its message and
+// its GPS must both reach the reflector intact, rather than our text or
+// position being mixed in.
+func TestTXPassesRadioTextAndGPS(t *testing.T) {
 	_, rad, ref := startRouterWith(t, Config{
 		TXText: "RefConnect by KR4GCQ",
 		DPRS:   func() (string, bool) { return testTNC2, true },
@@ -379,8 +379,8 @@ func TestTXReplacesRadioTextKeepsRadioGPS(t *testing.T) {
 	out := transmit(t, rad, ref, radioStream(4*(dstar.MaxSeq+1), blocks))
 
 	text, dprs := decodeSlowData(out)
-	if text != "RefConnect by KR4GCQ" {
-		t.Errorf("text message = %q, want ours", text)
+	if text != "Dave - CLT, NC      " {
+		t.Errorf("text message = %q, want the radio's", text)
 	}
 	if len(dprs) == 0 || dprs[0] != radioDPRS {
 		t.Errorf("DPRS = %q, want the radio's %q", dprs, radioDPRS)
@@ -388,7 +388,7 @@ func TestTXReplacesRadioTextKeepsRadioGPS(t *testing.T) {
 }
 
 // With APRS off, a radio sending its own GPS must not put the position on the
-// air: its GPS blocks become filler, while its text is still replaced by ours.
+// air: its GPS blocks become filler, while its own text passes through.
 // The radio's fix is still decoded into the GPS cache.
 func TestTXHidePositionStripsRadioGPS(t *testing.T) {
 	rt, rad, ref := startRouterWith(t, Config{
@@ -405,8 +405,8 @@ func TestTXHidePositionStripsRadioGPS(t *testing.T) {
 	out := transmit(t, rad, ref, radioStream(4*(dstar.MaxSeq+1), blocks))
 
 	text, dprs := decodeSlowData(out)
-	if text != "RefConnect by KR4GCQ" {
-		t.Errorf("text message = %q, want ours", text)
+	if text != "Dave - CLT, NC      " {
+		t.Errorf("text message = %q, want the radio's", text)
 	}
 	if len(dprs) != 0 {
 		t.Errorf("DPRS = %q, want none with the position hidden", dprs)
@@ -438,6 +438,26 @@ func TestTXHidePositionRadioGPSOnlyCarriesText(t *testing.T) {
 	}
 	if len(dprs) != 0 {
 		t.Errorf("DPRS = %q, want none with the position hidden", dprs)
+	}
+}
+
+// A radio with a TX message and nothing else: its message goes out
+// unchanged, and none of our text blocks is mixed into the idle blocks
+// after it.
+func TestTXRadioTextSuppressesOurs(t *testing.T) {
+	_, rad, ref := startRouterWith(t, Config{TXText: "RefConnect by N4VR"})
+	radioText := dstar.TextMessageBlocks("Hello from N4VR")
+	blocks := append(radioText[:], fillerOnly...)
+	in := radioStream(3*(dstar.MaxSeq+1), blocks)
+	out := transmit(t, rad, ref, in)
+
+	if text, _ := decodeSlowData(out); text != "Hello from N4VR     " {
+		t.Errorf("text message = %q, want the radio's", text)
+	}
+	for i := range out {
+		if out[i].SlowData != in[i].SlowData {
+			t.Fatalf("frame %d = % X, want the radio's % X", i, out[i].SlowData, in[i].SlowData)
+		}
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/S7R4nG3/refconnect/internal/aprs"
 	"github.com/S7R4nG3/refconnect/internal/config"
+	"github.com/S7R4nG3/refconnect/internal/dstar"
 	"github.com/S7R4nG3/refconnect/internal/heard"
 	"github.com/S7R4nG3/refconnect/internal/ircddb"
 	"github.com/S7R4nG3/refconnect/internal/linkstats"
@@ -66,7 +67,8 @@ const (
 	CheckPlaying                     // playing it back to the radio
 )
 
-// DefaultTXText is the slow-data text message sent with each transmission.
+// DefaultTXText is the slow-data text message sent with each transmission
+// whose radio sends no TX message of its own.
 const DefaultTXText = "RefConnect by N4VR"
 
 // rxTimeout clears the RX indicator when reflector voice stops without an
@@ -100,7 +102,8 @@ type Listener interface {
 
 // Options tune a Session. The zero value is usable.
 type Options struct {
-	// TXText is the slow-data text message sent with each transmission;
+	// TXText is the slow-data text message sent with each transmission
+	// whose radio sends no TX message of its own (see router.Config.TXText);
 	// "" sends DefaultTXText.
 	TXText string
 	// DPRS, if set, returns the TNC2 APRS position packet to embed in
@@ -747,6 +750,10 @@ func (s *Session) routerEvents(rt *router.Router, irc *ircddb.Client) {
 			s.l.Activity(rx, tx)
 		}
 	}
+	// Our transmission is announced to ircDDB with the text message it
+	// carries, the radio's own or our default, so the announcement waits
+	// until that has been decoded from the frames sent (see announceTX).
+	var announce txAnnounce
 	for {
 		select {
 		case evt, ok := <-rt.Events():
@@ -771,7 +778,7 @@ func (s *Session) routerEvents(rt *router.Router, irc *ircddb.Client) {
 				if !isRX {
 					dir = "TX"
 					if irc != nil {
-						irc.AnnounceUser(*h, s.o.TXText)
+						announce.start(irc, *h)
 					}
 					set(rx, true)
 				}
@@ -779,6 +786,9 @@ func (s *Session) routerEvents(rt *router.Router, irc *ircddb.Client) {
 			}
 			if f := evt.Frame; f != nil {
 				s.heard.Frame(*f, isRX)
+				if !isRX {
+					announce.frame(*f)
+				}
 				if isRX {
 					set(true, tx)
 					rxTimer.Reset(rxTimeout)
@@ -797,6 +807,52 @@ func (s *Session) routerEvents(rt *router.Router, irc *ircddb.Client) {
 			s.heard.EndAll(true)
 		}
 	}
+}
+
+// txAnnounceFrames is how many frames of our transmission (two superframes)
+// announceTX waits for its text message before announcing it without one.
+const txAnnounceFrames = 2 * (dstar.MaxSeq + 1)
+
+// txAnnounce defers the ircDDB announcement of our transmission until its
+// slow-data text message, the radio's own or the router's default, has been
+// decoded from the frames sent, the transmission ends, or
+// txAnnounceFrames have gone by without one. It is owned by routerEvents.
+type txAnnounce struct {
+	irc    *ircddb.Client
+	hdr    dstar.DVHeader
+	dec    dstar.TextDecoder
+	frames int
+}
+
+// start begins a transmission, first announcing one still pending (its End
+// frame was lost) without a text message.
+func (a *txAnnounce) start(irc *ircddb.Client, hdr dstar.DVHeader) {
+	a.flush("")
+	*a = txAnnounce{irc: irc, hdr: hdr}
+}
+
+// frame feeds one frame of our transmission.
+func (a *txAnnounce) frame(f dstar.DVFrame) {
+	if a.irc == nil {
+		return
+	}
+	if text, ok := a.dec.Feed(f.SlowData); ok {
+		a.flush(text)
+		return
+	}
+	a.frames++
+	if f.End || a.frames >= txAnnounceFrames {
+		a.flush("")
+	}
+}
+
+// flush announces the pending transmission, if any, with text.
+func (a *txAnnounce) flush(text string) {
+	if a.irc == nil {
+		return
+	}
+	a.irc.AnnounceUser(a.hdr, text)
+	a.irc = nil
 }
 
 // ArmRadioCheck arms a Radio Check: the radio's next transmission is

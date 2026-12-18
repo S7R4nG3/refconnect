@@ -3,6 +3,7 @@
 package router
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log"
@@ -75,9 +76,9 @@ type Config struct {
 	Protocol protocol.Protocol
 
 	// TXText is a D-STAR slow data text message (up to 20 chars) sent in
-	// each outgoing transmission in place of the radio's own TX message. It
-	// appears as the "User Message" on reflector status pages and ircDDB Last
-	// Heard listings.
+	// outgoing transmissions whose radio sends no TX message of its own; a
+	// radio's own message passes through. It appears as the "User Message"
+	// on reflector status pages and ircDDB Last Heard listings.
 	TXText string
 
 	// DPRS, if set, returns the TNC2 APRS position packet to embed as DPRS in
@@ -133,6 +134,7 @@ type Router struct {
 	// TX slow-data state for the current transmission, owned by txLoop (see
 	// txSlowData).
 	txTextSent   [4]bool   // which of our text blocks have been sent
+	txRadioText  bool      // the radio sends its own text message; ours is not sent
 	txGPS        gpsSource // whose GPS data this transmission carries
 	txHidePos    bool      // Config.HidePosition, read at this transmission's header
 	txDPRS       [][6]byte // our DPRS sentence being sent, as blocks
@@ -172,7 +174,7 @@ func New(r radio.RadioInterface, ref protocol.Reflector, cfg Config) *Router {
 	}
 	if cfg.TXText != "" {
 		rt.txText = dstar.TextMessageBlocks(cfg.TXText)
-		log.Printf("router: TX text message: %q", cfg.TXText)
+		log.Printf("router: default TX text message (when the radio sends none): %q", cfg.TXText)
 	}
 	return rt
 }
@@ -313,7 +315,7 @@ func (rt *Router) txLoop() {
 				continue
 			}
 			rt.dprsDec.Reset()
-			rt.txTextSent, rt.txGPS = [4]bool{}, gpsNone
+			rt.txTextSent, rt.txRadioText, rt.txGPS = [4]bool{}, false, gpsNone
 			rt.txHidePos = rt.cfg.HidePosition != nil && rt.cfg.HidePosition()
 			rt.txDPRS, rt.txDPRSIdx, rt.txDPRSLogged = nil, 0, false
 			rt.txPendingSeq = 0
@@ -381,15 +383,20 @@ const (
 // working in 6-byte blocks (an odd/even frame pair), the way radios mix their
 // TX message and GPS:
 //
-//   - the radio's text-message blocks are replaced by ours, block for block;
+//   - the radio's text-message blocks pass through, and from the first one
+//     our own text message (Config.TXText) is no longer sent in this
+//     transmission: a radio with a TX message set keeps it. Receivers keep
+//     the last copy of each of the four blocks, so the radio's complete
+//     message replaces any of ours sent before it;
 //   - the radio's GPS blocks pass through unchanged, from the first frame,
 //     unless the position is hidden (then they carry our text message if
 //     it is not yet sent, else filler);
-//   - idle blocks carry our text message (if not yet sent this transmission),
-//     then our DPRS position when the radio isn't sending GPS of its own and
-//     the position isn't hidden;
+//   - idle blocks carry our text message (if not yet sent this transmission
+//     and the radio sends none), then our DPRS position when the radio
+//     isn't sending GPS of its own and the position isn't hidden;
 //   - anything else passes through.
 func (rt *Router) txSlowData(frm dstar.DVFrame) [3]byte {
+	rt.txBlocks.frames++
 	seq := frm.Seq % (dstar.MaxSeq + 1)
 	if seq == 0 {
 		return frm.SlowData // sync
@@ -418,12 +425,11 @@ func (rt *Router) txSlowData(frm dstar.DVFrame) [3]byte {
 func (rt *Router) txBlock(radioType byte) (block [6]byte, replace bool) {
 	switch radioType & 0xF0 {
 	case dstar.BlockTypeMessage:
-		if rt.cfg.TXText == "" {
-			return block, false
+		if !rt.txRadioText {
+			rt.txRadioText = true
+			log.Printf("router: radio sends its own TX message; passing it through")
 		}
-		n := radioType & 0x03
-		rt.txTextSent[n] = true
-		return rt.txText[n], true
+		return block, false
 	case dstar.BlockTypeGPS:
 		if rt.txHidePos {
 			// The radio's position stays off the air; its blocks carry our
@@ -454,9 +460,9 @@ func (rt *Router) txBlock(radioType byte) (block [6]byte, replace bool) {
 }
 
 // nextTextBlock returns the next block of our text message not yet sent in
-// this transmission.
+// this transmission, unless the radio sends a message of its own.
 func (rt *Router) nextTextBlock() ([6]byte, bool) {
-	if rt.cfg.TXText == "" {
+	if rt.cfg.TXText == "" || rt.txRadioText {
 		return [6]byte{}, false
 	}
 	for n, sent := range rt.txTextSent {
@@ -468,9 +474,12 @@ func (rt *Router) nextTextBlock() ([6]byte, bool) {
 	return [6]byte{}, false
 }
 
-// txBlockCount tallies the slow-data blocks the radio sent in one
-// transmission, by type, for the end-of-stream log line.
-type txBlockCount struct{ text, gps, idle, other int }
+// txBlockCount tallies the frames and slow-data blocks the radio sent in
+// one transmission, blocks by type, for the end-of-stream log line.
+type txBlockCount struct {
+	frames, text, gps, idle, other int
+	otherTypes                     []byte // distinct first bytes of the other blocks
+}
 
 func (c *txBlockCount) count(radioType byte) {
 	switch radioType & 0xF0 {
@@ -482,11 +491,14 @@ func (c *txBlockCount) count(radioType byte) {
 		c.idle++
 	default:
 		c.other++
+		if !bytes.Contains(c.otherTypes, []byte{radioType}) && len(c.otherTypes) < 8 {
+			c.otherTypes = append(c.otherTypes, radioType)
+		}
 	}
 }
 
 // logTXBlocks logs, once per transmission, what slow data the radio sent
-// and whether our whole text message went out with it.
+// and whether its own text message or our whole one went out with it.
 func (rt *Router) logTXBlocks() {
 	sent := 0
 	for _, s := range rt.txTextSent {
@@ -495,8 +507,16 @@ func (rt *Router) logTXBlocks() {
 		}
 	}
 	c := rt.txBlocks
-	log.Printf("router: TX slow data from radio: %d text, %d GPS, %d idle, %d other blocks; our text message %d/4 blocks sent (position hidden: %v)",
-		c.text, c.gps, c.idle, c.other, sent, rt.txHidePos)
+	text := fmt.Sprintf("our text message %d/4 blocks sent", sent)
+	if rt.txRadioText {
+		text = "radio's text message passed through"
+	}
+	other := ""
+	if c.other > 0 {
+		other = fmt.Sprintf(" (types % X)", c.otherTypes)
+	}
+	log.Printf("router: TX slow data from radio: %d frames; %d text, %d GPS, %d idle, %d other%s blocks; %s (position hidden: %v)",
+		c.frames, c.text, c.gps, c.idle, c.other, other, text, rt.txHidePos)
 }
 
 // nextDPRSBlock returns the next block of our DPRS position sentence,
