@@ -3,13 +3,18 @@ name: CI
 on:
   push:
     branches: [main]
-    # Skip commitizen bump commits, which only touch these files. A push that
-    # also carries other changes still runs (the filter sees the whole push).
+    # Skip pushes that only touch docs (docs/, Markdown) or commitizen bump
+    # files. A push that also carries other changes still runs (the filter
+    # sees the whole push). Later patterns override earlier ones, so
+    # docs/antenna.png, which the Linux packages ship, still triggers a run.
     # Release builds run from the tag in release.yml.
-    paths-ignore:
-      - .cz.yaml
-      - CHANGELOG.md
-      - version.json
+    paths:
+      - '**'
+      - '!.cz.yaml'
+      - '!version.json'
+      - '!docs/**'
+      - '!**.md'
+      - docs/antenna.png
   pull_request:
     branches: [main]
 
