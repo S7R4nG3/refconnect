@@ -1,0 +1,30 @@
+<!-- Play Store feature graphic. Render: rsvg-convert -w 1024 -h 500 feature-graphic.svg -o feature-graphic.png -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="500" viewBox="0 0 1024 500">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#24476F"/><stop offset="1" stop-color="#12253D"/>
+    </linearGradient>
+    <clipPath id="screen"><rect x="688" y="70" width="270" height="480" rx="26"/></clipPath>
+  </defs>
+  <rect width="1024" height="500" fill="url(#bg)"/>
+  <!-- faint radio waves behind the phone -->
+  <g fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="18" stroke-linecap="round">
+    <path d="M630,120 a190,190 0 0 0 0,300"/><path d="M1016,120 a190,190 0 0 1 0,300"/>
+  </g>
+  <!-- app icon (launcher-visible area of the adaptive icon) -->
+  <svg x="64" y="96" width="112" height="112" viewBox="18 18 72 72">
+    <rect x="18" y="18" width="72" height="72" rx="16" fill="#1E3A5F" stroke="#FFFFFF" stroke-opacity="0.25" stroke-width="0.8"/>
+    <path fill="#FFFFFF" d="M52,50h4l6,30h-4l-1.6,-8h-8.8l-1.6,8h-4zM49.2,68h9.6l-2,-10h-5.6z"/>
+    <path fill="#FFFFFF" d="M54,46m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0"/>
+    <path fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" d="M45.5,37.5a12,12 0,0 0,0 17M62.5,37.5a12,12 0,0 1,0 17"/>
+    <path fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" d="M39.5,31.5a20.5,20.5 0,0 0,0 29M68.5,31.5a20.5,20.5 0,0 1,0 29"/>
+  </svg>
+  <text x="64" y="292" font-family="Avenir Next" font-weight="700" font-size="68" fill="#FFFFFF">RefConnect</text>
+  <text x="66" y="342" font-family="Avenir Next" font-weight="500" font-size="28" fill="#C9D6E8">Link your D-STAR radio to</text>
+  <text x="66" y="378" font-family="Avenir Next" font-weight="500" font-size="28" fill="#C9D6E8">reflectors worldwide</text>
+  <text x="66" y="430" font-family="Avenir Next" font-weight="600" font-size="18" letter-spacing="1.5" fill="#7FA6D6">REF · XRF · XLX · DCS · URF · REPEATERS</text>
+  <!-- phone -->
+  <rect x="676" y="58" width="294" height="504" rx="38" fill="#0B0D12" stroke="#3A4A60" stroke-width="2"/>
+  <image x="688" y="70" width="270" height="480" clip-path="url(#screen)" preserveAspectRatio="xMidYMid slice"
+         xlink:href="01-linked-last-heard.png"/>
+</svg>
