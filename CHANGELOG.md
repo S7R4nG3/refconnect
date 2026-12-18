@@ -1,3 +1,36 @@
+## v0.21.0 (2026-12-17)
+
+### Feat
+
+- **router**: pass the radio's own TX message through
+
+## v0.20.1 (2026-12-15)
+
+### Feat
+
+- link to URF (urfd) reflectors
+- **android**: keep a log file and save it to Downloads
+- debug logging switch, quieter default logs, prune old log files
+- **android**: move the activity log into Settings, antenna icon for Link
+- **android**: Radio Check in the radio card
+- **android**: link quality indicator with a tap-to-open loss graph
+- **android**: rework the Link screen and add a Settings tab
+- **mobile**: retry a DPlus link the reflector answers BUSY
+- **internal/mobile**: first passes at an android app
+
+### Fix
+
+- **linkstats**: floor the Fair and Poor silence thresholds
+- **linkstats**: keep past loss-graph bars fixed
+- **linkstats**: don't count late keepalives as lost
+- **router**: send our text message in hidden GPS blocks
+- **linkstats**: keep past loss-graph bars fixed
+- **linkstats**: don't count late keepalives as lost
+
+### Refactor
+
+- share one session core between desktop and Android
+
 ## v0.20.0 (2026-12-15)
 
 ### Feat
