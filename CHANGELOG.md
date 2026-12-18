@@ -1,3 +1,14 @@
+## v0.22.0 (2026-12-18)
+
+### Feat
+
+- **desktop**: GitHub project link in the About box
+- **desktop**: copyright and QRZ link in the About box
+
+### Fix
+
+- **desktop**: stamp the release version into the macOS About box and Windows .exe
+
 ## v0.21.0 (2026-12-17)
 
 ### Feat
