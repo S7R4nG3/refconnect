@@ -24,7 +24,8 @@ build:
 
 icons-windows:
 	@go install github.com/tc-hib/go-winres@latest
-	@go-winres simply --icon $(ICON) --arch amd64
+	@go-winres simply --icon $(ICON) --arch amd64 \
+		--product-name RefConnect --product-version $(VERSION) --file-version $(VERSION)
 
 # Windows GUI build (no console window) with the embedded icon, matching the
 # release workflow. Requires MinGW gcc on PATH for cgo (e.g. C:\msys64\mingw64\bin).
@@ -48,6 +49,8 @@ bundle: build
 	@mkdir -p $(APP)/Contents/Resources
 	@cp $(BINARY) $(APP)/Contents/MacOS/
 	@cp configs/Info.plist $(APP)/Contents/
+	@plutil -replace CFBundleShortVersionString -string $(VERSION) $(APP)/Contents/Info.plist
+	@plutil -replace CFBundleVersion -string $(VERSION) $(APP)/Contents/Info.plist
 	@mkdir -p AppIcon.iconset
 	@sips -z 16 16     $(ICON) --out AppIcon.iconset/icon_16x16.png
 	@sips -z 32 32     $(ICON) --out AppIcon.iconset/icon_16x16@2x.png
@@ -64,10 +67,11 @@ bundle: build
 run: bundle
 	@open $(APP)
 
-# Linux system packages. VERSION defaults to version.json without the leading
-# "v"; ARCH defaults to the Go arch (amd64/arm64). Requires nFPM v2.48.0:
+# Linux system packages; VERSION also stamps the macOS Info.plist (bundle) and
+# the Windows .exe resources (icons-windows). VERSION defaults to version.json
+# without the leading "v"; ARCH defaults to the Go arch (amd64/arm64). Requires nFPM v2.48.0:
 #   go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
-VERSION ?= $(shell python3 -c 'import json;print(json.load(open("version.json"))["version"].lstrip("v"))')
+VERSION ?= $(shell sed -n 's/.*"version": *"v\{0,1\}\([^"]*\)".*/\1/p' version.json)
 GOARCH  ?= $(shell go env GOARCH)
 GOBIN   ?= $(shell go env GOPATH)/bin
 NFPM    ?= $(GOBIN)/nfpm

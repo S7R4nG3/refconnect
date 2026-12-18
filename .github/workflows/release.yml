@@ -162,6 +162,8 @@ jobs:
           mkdir -p RefConnect.app/Contents/Resources
           cp refconnect RefConnect.app/Contents/MacOS/
           cp configs/Info.plist RefConnect.app/Contents/
+          plutil -replace CFBundleShortVersionString -string "${GITHUB_REF_NAME#v}" RefConnect.app/Contents/Info.plist
+          plutil -replace CFBundleVersion -string "${GITHUB_REF_NAME#v}" RefConnect.app/Contents/Info.plist
 
       - name: Generate AppIcon.icns
         run: |
@@ -213,6 +215,8 @@ jobs:
           mkdir -p RefConnect.app/Contents/Resources
           cp refconnect RefConnect.app/Contents/MacOS/
           cp configs/Info.plist RefConnect.app/Contents/
+          plutil -replace CFBundleShortVersionString -string "${GITHUB_REF_NAME#v}" RefConnect.app/Contents/Info.plist
+          plutil -replace CFBundleVersion -string "${GITHUB_REF_NAME#v}" RefConnect.app/Contents/Info.plist
 
       - name: Generate AppIcon.icns
         run: |
@@ -257,7 +261,8 @@ jobs:
       - name: Embed icon into .exe
         run: |
           go install github.com/tc-hib/go-winres@latest
-          go-winres simply --icon docs/antenna.png --arch amd64
+          $v = $env:GITHUB_REF_NAME -replace '^v', ''
+          go-winres simply --icon docs/antenna.png --arch amd64 --product-name RefConnect --product-version $v --file-version $v
 
       - name: Build
         run: go build -ldflags="-s -w -H=windowsgui" -o refconnect.exe .
