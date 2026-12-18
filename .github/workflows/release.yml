@@ -162,6 +162,7 @@ jobs:
           mkdir -p RefConnect.app/Contents/Resources
           cp refconnect RefConnect.app/Contents/MacOS/
           cp configs/Info.plist RefConnect.app/Contents/
+          cp configs/Credits.rtf RefConnect.app/Contents/Resources/
           plutil -replace CFBundleShortVersionString -string "${GITHUB_REF_NAME#v}" RefConnect.app/Contents/Info.plist
           plutil -replace CFBundleVersion -string "${GITHUB_REF_NAME#v}" RefConnect.app/Contents/Info.plist
 
@@ -215,6 +216,7 @@ jobs:
           mkdir -p RefConnect.app/Contents/Resources
           cp refconnect RefConnect.app/Contents/MacOS/
           cp configs/Info.plist RefConnect.app/Contents/
+          cp configs/Credits.rtf RefConnect.app/Contents/Resources/
           plutil -replace CFBundleShortVersionString -string "${GITHUB_REF_NAME#v}" RefConnect.app/Contents/Info.plist
           plutil -replace CFBundleVersion -string "${GITHUB_REF_NAME#v}" RefConnect.app/Contents/Info.plist
 
@@ -262,7 +264,7 @@ jobs:
         run: |
           go install github.com/tc-hib/go-winres@latest
           $v = $env:GITHUB_REF_NAME -replace '^v', ''
-          go-winres simply --icon docs/antenna.png --arch amd64 --product-name RefConnect --product-version $v --file-version $v
+          go-winres simply --icon docs/antenna.png --arch amd64 --product-name RefConnect --product-version $v --file-version $v --copyright "(C) 2026 Dave Streng (N4VR)"
 
       - name: Build
         run: go build -ldflags="-s -w -H=windowsgui" -o refconnect.exe .

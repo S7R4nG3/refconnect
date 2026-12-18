@@ -25,7 +25,8 @@ build:
 icons-windows:
 	@go install github.com/tc-hib/go-winres@latest
 	@go-winres simply --icon $(ICON) --arch amd64 \
-		--product-name RefConnect --product-version $(VERSION) --file-version $(VERSION)
+		--product-name RefConnect --product-version $(VERSION) --file-version $(VERSION) \
+		--copyright "(C) 2026 Dave Streng (N4VR)"
 
 # Windows GUI build (no console window) with the embedded icon, matching the
 # release workflow. Requires MinGW gcc on PATH for cgo (e.g. C:\msys64\mingw64\bin).
@@ -49,6 +50,7 @@ bundle: build
 	@mkdir -p $(APP)/Contents/Resources
 	@cp $(BINARY) $(APP)/Contents/MacOS/
 	@cp configs/Info.plist $(APP)/Contents/
+	@cp configs/Credits.rtf $(APP)/Contents/Resources/
 	@plutil -replace CFBundleShortVersionString -string $(VERSION) $(APP)/Contents/Info.plist
 	@plutil -replace CFBundleVersion -string $(VERSION) $(APP)/Contents/Info.plist
 	@mkdir -p AppIcon.iconset
